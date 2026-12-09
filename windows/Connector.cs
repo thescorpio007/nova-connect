@@ -22,7 +22,8 @@ namespace NovaConnect
         static int busy;
         static DateTime last = DateTime.MinValue;
         /// <summary>Set by the window: asks the person and returns true for Allow, false for Deny, null for no answer.</summary>
-        public static Func<string, bool?> Ask;
+        /// Arguments: the tool and how many other requests are waiting. Returns 0 Deny, 1 Allow, 2 Allow all, null no answer.
+        public static Func<string, int, int?> Ask;
 
         public static bool On { get { return DateTime.UtcNow.Ticks < Cfg.Long("tcUntil"); } }
         public static string Repo { get { return Cfg.Str("tcRepo", "thescorpio007/nova-test-relay"); } }
@@ -113,13 +114,16 @@ namespace NovaConnect
             var body = Http("GET", "repos/" + Repo, null, out code);
             if (code != 200) throw new Exception("GitHub " + code);
             if (!(bool)((Dictionary<string, object>)Json(body))["private"]) { SetOn(false); Cfg.Set("tcStatus", "Stopped: the repository is public"); return; }
+            CleanUp();
             body = Http("GET", "repos/" + Repo + "/contents/" + Dir + "/requests", null, out code);
             if (code == 404) { Cfg.Set("tcStatus", "Connected " + Logs.Now + ", no request waiting"); return; }
             if (code != 200) throw new Exception("GitHub " + code);
-            foreach (Dictionary<string, object> f in (IEnumerable)Json(body))
+            var files = ((IEnumerable)Json(body)).Cast<Dictionary<string, object>>().Where(x => ((string)x["name"]).EndsWith(".json")).ToList();
+            bool all = false;
+            for (int i = 0; i < files.Count; i++)
             {
+                var f = files[i];
                 var file = (string)f["name"];
-                if (!file.EndsWith(".json")) continue;
                 var id = Regex.Replace(file.Substring(0, file.Length - 5), "[^A-Za-z0-9_.-]", "");
                 var path = Dir + "/requests/" + file;
                 var tool = "?";
@@ -130,16 +134,41 @@ namespace NovaConnect
                     tool = Regex.Replace((string)req["tool"], "[^a-z_]", "");
                 }
                 catch { }
-                var yes = Ask == null ? null : Ask(tool);
+                int? choice = all ? 1 : Ask == null ? null : Ask(tool, files.Count - i - 1);
+                if (choice == 2) all = true;
+                bool? yes = choice == null ? (bool?)null : choice != 0;
                 var answer = yes == true ? Logs.Hide(Run(tool)) : yes == false ? "Denied on the device." : "Nobody allowed this request within 15 minutes.";
                 answer = "# " + id + " · " + tool + " · " + Logs.Now + " · Nova Connect Windows build " + App.Build + "\n\n" + answer + "\n";
                 Http("PUT", "repos/" + Repo + "/contents/" + Dir + "/responses/" + id + ".md",
                     new Dictionary<string, object> { { "message", "answer " + id }, { "content", Convert.ToBase64String(Encoding.UTF8.GetBytes(answer)) } }, out code);
                 if (code != 200 && code != 201 && code != 422) throw new Exception("GitHub " + code + " writing the answer");
+                var sent = Cfg.List("tcSent");
+                sent.Add(id + "|" + DateTime.UtcNow.Ticks);
+                Cfg.Set("tcSent", string.Join("\n", sent));
                 Http("DELETE", "repos/" + Repo + "/contents/" + path, new Dictionary<string, object> { { "message", "done " + id }, { "sha", f["sha"] } }, out code);
                 Logs.Event("connector", "", tool + ": " + (yes == true ? "allow" : yes == false ? "deny" : "timeout"));
             }
             Cfg.Set("tcStatus", "Connected " + Logs.Now);
+        }
+
+        /// <summary>Removes this computer's answers after 7 days.</summary>
+        static void CleanUp()
+        {
+            var keep = new List<string>();
+            foreach (var line in Cfg.List("tcSent"))
+            {
+                var p = line.Split('|');
+                long ticks;
+                if (p.Length != 2 || !long.TryParse(p[1], out ticks)) continue;
+                if (DateTime.UtcNow.Ticks - ticks < TimeSpan.FromDays(7).Ticks) { keep.Add(line); continue; }
+                int code;
+                var path = "repos/" + Repo + "/contents/" + Dir + "/responses/" + p[0] + ".md";
+                var body = Http("GET", path, null, out code);
+                if (code == 200)
+                    Http("DELETE", path, new Dictionary<string, object> { { "message", "old answer" }, { "sha", ((Dictionary<string, object>)Json(body))["sha"] } }, out code);
+                if (code != 200 && code != 404) keep.Add(line);
+            }
+            Cfg.Set("tcSent", string.Join("\n", keep));
         }
 
         static string Run(string tool)
@@ -148,8 +177,8 @@ namespace NovaConnect
             {
                 case "status": return Engine.StatusText();
                 case "errors":
-                    var e = Logs.Tail(Logs.Events, 1000).Where(x => x.Contains(",error,")).ToList();
-                    return e.Count == 0 ? "No errors recorded" : string.Join("\n", e);
+                    var e = Logs.Tail(Logs.Events, 1000).Where(x => x.Contains(",error,") || x.Contains(",crash,")).Concat(Logs.Tail(Logs.Crashes, 80)).ToList();
+                    return e.Count == 0 ? "None recorded" : string.Join("\n", e);
                 case "history": return string.Join("\n", Logs.Tail(Logs.Events, 300));
                 case "performance": return string.Join("\n", Logs.Tail(Logs.Minutes, 240)) + "\n\n" + string.Join("\n", Logs.Tail(Logs.Speed, 30));
                 case "report": return Logs.Report(true);

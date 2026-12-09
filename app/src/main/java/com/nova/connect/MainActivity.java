@@ -28,6 +28,9 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ArrayList<Runnable> live = new ArrayList<>();
+    private boolean guided, front;
+    private final HashSet<String> tried = new HashSet<>();
+    private final Runnable nextStep = this::step;
     private final Runnable tick = new Runnable() {
         public void run() {
             for (Runnable r : live) r.run();
@@ -47,8 +50,8 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); route(i); render(); }
     private void route(Intent i) { if (i != null && i.getStringExtra("page") != null) page = i.getStringExtra("page"); }
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("page", page); b.putInt("open", open); }
-    @Override protected void onResume() { super.onResume(); render(); ui.post(tick); Updater.maybe(this); }
-    @Override protected void onPause() { super.onPause(); ui.removeCallbacks(tick); }
+    @Override protected void onResume() { super.onResume(); front = true; render(); ui.post(tick); Updater.maybe(this); guide(); }
+    @Override protected void onPause() { super.onPause(); front = false; ui.removeCallbacks(tick); ui.removeCallbacks(nextStep); }
     @Override public void onBackPressed() {
         if (page.equals("home")) super.onBackPressed();
         else go(page.equals("settings") ? "home" : "settings");
@@ -56,6 +59,7 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {
         if (Net.wifiConnected(this)) Logs.remember(this, Net.clean(Net.info(this).getSSID()));
         render();
+        guide();
     }
 
     // ------------------------------------------------------------ building blocks
@@ -264,14 +268,90 @@ public class MainActivity extends Activity {
         watch("Internet answer", () -> MonitorService.ms(MonitorService.S.net));
         watch("Signal", () -> MonitorService.S.rssi > -127 ? MonitorService.S.rssi + " dBm" : "-");
         watch("Traffic now", () -> (MonitorService.S.rate / 1024) + " KB/s");
+        row("Download", P.str(this, "down", "-") + " Mbps", null, null);
         watch("Last switch", () -> MonitorService.S.lastSwitch);
         watch("VPN", () -> Net.vpnOn(this) ? "On" : "Off");
+        savedList();
         if (!allGood()) wide(button("Some permissions are missing: fix", true, () -> go("permissions")), 14);
         if (Updater.ready(this) != null) wide(button("Update ready: install", true, () -> go("update")), 10);
         wide(button("Test now", true, () -> background("Testing", () -> Speed.test(getApplicationContext()))), 14);
         wide(button("Switch now", false, () -> service("switch")), 10);
         wide(button(P.on(this, "paused", false) ? "Resume monitoring" : "Pause monitoring", false, () -> service("pause")), 10);
         wide(button("Settings", false, () -> go("settings")), 10);
+    }
+
+    private void savedList() {
+        sec("SAVED NETWORKS, BEST FIRST");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        add(box);
+        String[] shownList = {""};
+        int[] count = {0};
+        Runnable fill = () -> {
+            if (count[0]++ % 5 != 0) return;
+            List<Net.Saved> all = ranked();
+            List<String> never = list("never");
+            ArrayList<String[]> rows = new ArrayList<>();
+            ArrayList<Integer> colors = new ArrayList<>();
+            for (Net.Saved s : all) {
+                if (rows.size() >= 5) break;
+                boolean use = s.ssid.equals(MonitorService.S.network);
+                String state = use ? "In use" : never.contains(s.ssid) ? "Never" : !s.visible ? "Out of range" : s.rssi < -75 ? "Weak" : "Ready";
+                rows.add(new String[]{(rows.size() + 1) + "  " + s.ssid, state});
+                colors.add(use ? Lamp.color(MonitorService.S.level) : state.equals("Ready") ? 0xFF1E7A46 : state.equals("Weak") ? 0xFFD08000 : 0xFF808285);
+            }
+            StringBuilder sig = new StringBuilder();
+            for (int i = 0; i < rows.size(); i++) sig.append(rows.get(i)[0]).append(rows.get(i)[1]).append(colors.get(i));
+            if (sig.toString().equals(shownList[0]) && box.getChildCount() > 0) return;
+            shownList[0] = sig.toString();
+            box.removeAllViews();
+            if (rows.isEmpty()) box.addView(text("None can be read yet", 13, SOFT, false));
+            for (int i = 0; i < rows.size(); i++) {
+                LinearLayout r = new LinearLayout(this);
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setMinimumHeight(dp(38));
+                r.addView(text(rows.get(i)[0], 15, GREY, false), new LinearLayout.LayoutParams(0, -2, 1));
+                r.addView(text(rows.get(i)[1] + "  ", 14, GREY, true));
+                View d = new View(this);
+                GradientDrawable g = new GradientDrawable();
+                g.setShape(GradientDrawable.OVAL);
+                g.setColor(colors.get(i));
+                d.setBackground(g);
+                r.addView(d, new LinearLayout.LayoutParams(dp(12), dp(12)));
+                box.addView(r);
+                box.addView(line());
+            }
+        };
+        fill.run();
+        live.add(fill);
+    }
+
+    /** Your choices first, then the strongest signal. */
+    private List<Net.Saved> ranked() {
+        List<Net.Saved> all = Net.saved(this);
+        List<String> order = list("order");
+        Collections.sort(all, (a, b) -> {
+            int x = order.indexOf(a.ssid), y = order.indexOf(b.ssid);
+            if (x != y) return (x < 0 ? 99 : x) - (y < 0 ? 99 : y);
+            return b.rssi - a.rssi;
+        });
+        return all;
+    }
+
+    private void legend(int color, String name, String meaning) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(36));
+        View d = new View(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        d.setBackground(g);
+        r.addView(d, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        r.addView(text("  " + name, 14, GREY, true), new LinearLayout.LayoutParams(0, -2, 1));
+        r.addView(text(meaning, 14, GREY, false));
+        add(r);
+        add(line());
     }
 
     private boolean section(int n, String title) {
@@ -320,18 +400,29 @@ public class MainActivity extends Activity {
             choose("3.2  Switch after", "misses", 2, new int[]{2, 3, 5}, new String[]{"2 missed checks", "3 missed checks", "5 missed checks"});
             choose("3.3  Hold before leaving a weak network", "holdS", 60, new int[]{30, 60, 180}, new String[]{"30 s", "60 s", "3 min"});
             toggle("3.4  Move when signal is weak", "weakSwitch", true);
+            toggle("3.5  Prepare backup when signal is low", "prepare", true);
         }
         if (section(4, "Internet speed and location")) {
             row("4.1  Speed and location", "Open", null, () -> go("speed"));
             choose("4.2  Automatic test when idle", "speedHours", 6, new int[]{0, 6, 24}, new String[]{"Off", "Every 6 h", "Once a day"});
-            toggle("4.3  Record a change of country", "warnPlace", true);
+            choose("4.3  Data limit per test", "dataMb", 25, new int[]{10, 25, 50}, new String[]{"10 MB", "25 MB", "50 MB"});
+            toggle("4.4  Show city and provider", "showPlace", true);
+            toggle("4.5  Warn if location changes", "warnPlace", true);
         }
-        if (section(5, "Status lamp and start")) {
-            toggle("5.1  Floating lamp on top of apps", "floating", true);
-            toggle("5.2  Start when the device starts", "autostart", true);
+        if (section(5, "Status lamp and notification")) {
+            row("5.1  Permanent notification", "Always on", "Android requires it while watching", null);
+            toggle("5.2  Floating lamp on top of apps", "floating", true);
+            toggle("5.3  Sound on failure", "sound", false);
+            toggle("5.4  Start when the device starts", "autostart", true);
+            legend(0xFF1E7A46, "Green", "Connected and healthy");
+            legend(0xFFD08000, "Amber", "Weak, or switching now");
+            legend(0xFFD90000, "Red", "No internet");
+            legend(0xFF808285, "Grey", "Monitoring paused");
         }
         if (section(6, "History and share")) {
             row("6.1  History, errors, reports", "Open", null, () -> go("history"));
+            row("6.2  Back up settings", "Save", null, () -> toast(Backup.save(this)));
+            row("6.3  Restore settings", "Restore", null, () -> { toast(Backup.restore(this)); service("refresh"); render(); });
         }
         if (section(7, "Claude connector")) {
             row("7.1  Connector", Connector.on(this) ? "On" : "Off", null, () -> go("connector"));
@@ -372,11 +463,55 @@ public class MainActivity extends Activity {
     private static String yes(boolean b) { return b ? "allowed" : "MISSING"; }
     private boolean allGood() { return !permissionText(this).contains("MISSING"); }
 
-    private void permRow(String n, String title, String why, boolean ok, Runnable ask) {
-        row(n + "  " + title, ok ? "Allowed" : "Allow", why, ok ? null : () -> {
-            try { ask.run(); }
-            catch (Exception e) { toast("This device has no screen for it. Open Android Settings, Apps, Nova Connect."); appSettings(); }
-        });
+    private static final class Perm {
+        final String title, why; final boolean ok; final Runnable ask;
+        Perm(String t, String w, boolean o, Runnable a) { title = t; why = w; ok = o; ask = a; }
+    }
+
+    private List<Perm> perms() {
+        ArrayList<Perm> l = new ArrayList<>();
+        l.add(new Perm("Precise location", "Android needs it to show Wi-Fi names", has(this, Manifest.permission.ACCESS_FINE_LOCATION),
+            () -> request(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)));
+        l.add(new Perm("Location all the time", "Keeps working with the screen off",
+            Build.VERSION.SDK_INT < 29 || has(this, "android.permission.ACCESS_BACKGROUND_LOCATION"),
+            () -> { request("android.permission.ACCESS_BACKGROUND_LOCATION"); if (Build.VERSION.SDK_INT >= 30) appSettings(); }));
+        l.add(new Perm("Location switched on", "Android hides networks without it", locationOn(this),
+            () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))));
+        l.add(new Perm("Storage", "History in Download/NovaConnect", has(this, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            () -> request(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE)));
+        l.add(new Perm("Notifications", "The permanent status", notifications(this),
+            () -> { if (Build.VERSION.SDK_INT >= 33) request("android.permission.POST_NOTIFICATIONS"); appSettings(); }));
+        l.add(new Perm("No battery limit", "Stops Android putting it to sleep", battery(this),
+            () -> startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())))));
+        l.add(new Perm("Show over other apps", "Draws the floating lamp", Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this),
+            () -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
+        return l;
+    }
+
+    private void ask(Perm p) {
+        try { p.ask.run(); }
+        catch (Exception e) { toast("This device has no screen for it. Open Android Settings, Apps, Nova Connect."); appSettings(); }
+    }
+
+    private void guide() {
+        if (!guided) return;
+        ui.removeCallbacks(nextStep);
+        ui.postDelayed(nextStep, 700);
+    }
+
+    /** "Allow all, step by step": opens the next missing permission each time you come back. */
+    private void step() {
+        if (!guided || !front) return;
+        for (Perm p : perms()) {
+            if (p.ok || tried.contains(p.title)) continue;
+            tried.add(p.title);
+            toast(p.title + ": allow it, then press Back if needed");
+            ask(p);
+            return;
+        }
+        guided = false;
+        toast(allGood() ? "All permissions are allowed" : "Some are still missing. Tap the lines that say Allow.");
+        render();
     }
 
     private void appSettings() {
@@ -390,23 +525,17 @@ public class MainActivity extends Activity {
 
     private void permissions() {
         head("03", "PERMISSIONS");
-        permRow("3.1", "Precise location", "Android needs it to show Wi-Fi names", has(this, Manifest.permission.ACCESS_FINE_LOCATION),
-            () -> request(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION));
-        permRow("3.2", "Location all the time", "Keeps working with the screen off",
-            Build.VERSION.SDK_INT < 29 || has(this, "android.permission.ACCESS_BACKGROUND_LOCATION"),
-            () -> { request("android.permission.ACCESS_BACKGROUND_LOCATION"); if (Build.VERSION.SDK_INT >= 30) appSettings(); });
-        permRow("3.3", "Location switched on", "Android hides networks without it", locationOn(this),
-            () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
-        permRow("3.4", "Storage", "History in Download/NovaConnect", has(this, Manifest.permission.WRITE_EXTERNAL_STORAGE),
-            () -> request(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE));
-        permRow("3.5", "Notifications", "The permanent status", notifications(this),
-            () -> { if (Build.VERSION.SDK_INT >= 33) request("android.permission.POST_NOTIFICATIONS"); appSettings(); });
-        permRow("3.6", "No battery limit", "Stops Android putting it to sleep", battery(this),
-            () -> startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
-        permRow("3.7", "Show over other apps", "Draws the floating lamp", Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this),
-            () -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
-        note("Android asks you to confirm each one once. Tap the lines that say Allow, from top to bottom.");
-        wide(button("Done", true, () -> go("home")), 14);
+        List<Perm> l = perms();
+        int done = 0;
+        for (Perm p : l) if (p.ok) done++;
+        sec(done + " of " + l.size() + " allowed");
+        int n = 1;
+        for (Perm p : l) row("3." + (n++) + "  " + p.title, p.ok ? "Allowed" : "Allow", p.why, p.ok ? null : () -> ask(p));
+        row("3.8  Wi-Fi control", "Allowed", "Given when the app is installed", null);
+        toggle("3.9  Start when the device starts", "autostart", true);
+        if (done < l.size()) wide(button("Allow all, step by step", true, () -> { guided = true; tried.clear(); step(); }), 14);
+        note("Android asks you to confirm each one once.");
+        wide(button("Done", done == l.size(), () -> { guided = false; go("home"); }), 14);
     }
 
     // ------------------------------------------------------------ networks
@@ -419,13 +548,8 @@ public class MainActivity extends Activity {
     private void networks() {
         head("02.1", "NETWORKS");
         note("Tap a network to change its use: Normal, 1st choice, or Never. Newer first choices move to the top.");
-        List<Net.Saved> all = Net.saved(this);
+        List<Net.Saved> all = ranked();
         List<String> order = list("order"), never = list("never");
-        Collections.sort(all, (a, b) -> {
-            int x = order.indexOf(a.ssid), y = order.indexOf(b.ssid);
-            if (x != y) return (x < 0 ? 99 : x) - (y < 0 ? 99 : y);
-            return b.rssi - a.rssi;
-        });
         for (Net.Saved s : all) {
             int p = order.indexOf(s.ssid);
             String use = never.contains(s.ssid) ? "Never" : p >= 0 ? "Choice " + (p + 1) : "Normal";
@@ -452,13 +576,17 @@ public class MainActivity extends Activity {
         row("Upload", P.str(this, "up", "-") + " Mbps", null, null);
         row("Tested", P.str(this, "speedAt", "never"), null, null);
         watch("Internet delay", () -> MonitorService.ms(MonitorService.S.net));
-        watch("Lost checks", () -> MonitorService.S.lost + " of " + MonitorService.S.checks);
+        watch("Delay variation", () -> Net.variation());
+        watch("Lost requests", () -> Net.lostPercent());
+        watch("Lost router checks", () -> MonitorService.S.lost + " of " + MonitorService.S.checks);
         wide(button("Run speed test", true, () -> background("Testing, about 15 seconds", () -> Speed.test(getApplicationContext()))), 12);
         sec("4.2  INTERNET LOCATION");
         row("Public IP address", P.str(this, "locIp", "-"), null, null);
         row("Country", P.str(this, "locCountry", "-"), null, null);
-        row("City (approximate)", P.str(this, "locCity", "-"), null, null);
-        row("Provider", P.str(this, "locIsp", "-"), null, null);
+        if (P.on(this, "showPlace", true)) {
+            row("City (approximate)", P.str(this, "locCity", "-"), null, null);
+            row("Provider", P.str(this, "locIsp", "-"), null, null);
+        }
         row("Seen through VPN", Net.vpnOn(this) ? "Yes" : "No", null, null);
         wide(button("Refresh location", false, () -> background("Checking", () -> {
             try { Speed.location(getApplicationContext()); return "Location updated"; }
@@ -480,7 +608,7 @@ public class MainActivity extends Activity {
         List<String> l = Logs.tail(this, Logs.EVENTS, 60);
         Collections.reverse(l);
         for (String s : l) {
-            TextView t = text(s.replace(",", "  "), 12, s.contains(",error,") || s.contains(",drop,") ? 0xFFB00000 : GREY, false);
+            TextView t = text(s.replace(",", "  "), 12, s.contains(",error,") || s.contains(",drop,") || s.contains(",crash,") || s.contains(",failure,") ? 0xFFB00000 : GREY, false);
             t.setPadding(0, dp(5), 0, dp(5));
             add(t);
             add(line());
@@ -517,10 +645,9 @@ public class MainActivity extends Activity {
     private void connector() {
         head("07", "CLAUDE CONNECTOR");
         note("Claude writes a request into your private GitHub repository. You tap Allow or Deny. No answer means No. It switches off after 24 hours. It cannot change settings or switch networks; names and addresses are hidden.");
-        for (String k : P.sp(this).getAll().keySet()) {
-            if (!k.startsWith("tcAsk_")) continue;
-            String id = k.substring(6);
-            if (!P.str(this, "tcDec_" + id, "").isEmpty()) continue;
+        List<String> waiting = Connector.waiting(this);
+        if (waiting.size() > 1) wide(button("Allow all (" + waiting.size() + ")", true, () -> { Connector.allowAll(this); render(); }), 12);
+        for (String id : waiting) {
             sec("CLAUDE ASKS: " + P.str(this, "tcTool_" + id, ""));
             wide(button("Allow", true, () -> { Connector.decide(this, id, true); render(); }), 6);
             wide(button("Deny", false, () -> { Connector.decide(this, id, false); render(); }), 6);

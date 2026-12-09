@@ -36,8 +36,10 @@ final class Speed {
         P.set(c, "locCity", city);
         P.set(c, "locIsp", con == null ? "" : con.optString("isp"));
         P.set(c, "locAt", Logs.now());
-        if (!old.isEmpty() && !old.equals(country) && P.on(c, "warnPlace", true))
+        if (!old.isEmpty() && !old.equals(country)) {
             Logs.event(c, "location", MonitorService.S.network, "internet location changed from " + old + " to " + country);
+            if (P.on(c, "warnPlace", true)) Updater.note(c, 21, "Internet location changed", old + " to " + country, "speed");
+        }
     }
 
     /** Returns a one-line result. Uses about 25 MB or less. */
@@ -48,7 +50,7 @@ final class Speed {
             try { location(c); } catch (Exception e) { Logs.event(c, "error", "", "location: " + e.getMessage()); }
 
             progress = "Testing download";
-            HttpURLConnection h = open("https://speed.cloudflare.com/__down?bytes=20000000");
+            HttpURLConnection h = open("https://speed.cloudflare.com/__down?bytes=" + P.num(c, "dataMb", 25) * 800_000L);
             long bytes = 0, t = System.nanoTime();
             byte[] buf = new byte[65536];
             try (InputStream in = h.getInputStream()) {
@@ -62,7 +64,7 @@ final class Speed {
             h = open("https://speed.cloudflare.com/__up");
             h.setDoOutput(true);
             h.setRequestMethod("POST");
-            int size = (int) Math.max(500_000, Math.min(5_000_000, down * 1_000_000 / 8 * 2));
+            int size = (int) Math.max(500_000, Math.min(P.num(c, "dataMb", 25) * 200_000.0, down * 1_000_000 / 8 * 2));
             h.setFixedLengthStreamingMode(size);
             t = System.nanoTime();
             try (OutputStream o = h.getOutputStream()) {
@@ -88,6 +90,17 @@ final class Speed {
             P.sp(c).edit().putLong("speedTried", System.currentTimeMillis()).apply();
             busy.set(false);
         }
+    }
+
+    /** With the warning on, the location is looked up every 30 minutes (a very small request). */
+    static void watchPlace(Context c) {
+        if (!P.on(c, "warnPlace", true) || MonitorService.S.level != MonitorService.OK) return;
+        if (System.currentTimeMillis() - P.time(c, "locTried") < 30 * 60_000L) return;
+        P.set(c, "locTried", System.currentTimeMillis());
+        Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try { location(app); } catch (Exception ignored) { }
+        }).start();
     }
 
     /** Automatic test, only when the device is quiet. */

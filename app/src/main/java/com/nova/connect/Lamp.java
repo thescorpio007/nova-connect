@@ -53,8 +53,9 @@ final class Lamp {
             .setContentTitle(s.title + (s.network.isEmpty() ? "" : ": " + s.network))
             .setContentText("Router " + MonitorService.ms(s.ping) + " · Internet " + MonitorService.ms(s.net) + (Net.vpnOn(c) ? " · VPN on" : ""))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true);
+        b.addAction(new Notification.Action.Builder(0, "TEST NOW", service(c, "test", 4)).build());
         b.addAction(new Notification.Action.Builder(0, "SWITCH", service(c, "switch", 2)).build());
-        b.addAction(new Notification.Action.Builder(0, P.on(c, "paused", false) ? "RESUME" : "PAUSE", service(c, "pause", 3)).build());
+        b.addAction(new Notification.Action.Builder(0, "OPEN", open).build());
         return b.build();
     }
 

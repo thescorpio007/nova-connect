@@ -94,6 +94,30 @@ final class Net {
         return -1;
     }
 
+    private static final ArrayDeque<Integer> window = new ArrayDeque<>();
+
+    /** Keeps the last 60 internet checks (-1 = lost). */
+    static synchronized void quality(int ms) {
+        window.addLast(ms);
+        while (window.size() > 60) window.removeFirst();
+    }
+
+    static synchronized String variation() {
+        int last = -1, sum = 0, n = 0;
+        for (int v : window) {
+            if (v < 0) continue;
+            if (last >= 0) { sum += Math.abs(v - last); n++; }
+            last = v;
+        }
+        return n == 0 ? "-" : (sum / n) + " ms";
+    }
+
+    static synchronized String lostPercent() {
+        int lost = 0;
+        for (int v : window) if (v < 0) lost++;
+        return window.isEmpty() ? "-" : (lost * 100 / window.size()) + " %";
+    }
+
     static WifiInfo info(Context c) { return wifi(c).getConnectionInfo(); }
 
     static final class Saved {

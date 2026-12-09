@@ -3,6 +3,7 @@ package com.nova.connect;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.media.RingtoneManager;
 import android.net.TrafficStats;
 import android.net.wifi.WifiInfo;
 import android.os.Build;
@@ -44,6 +45,29 @@ public class MonitorService extends Service {
     private final ArrayDeque<Long> switches = new ArrayDeque<>();
     private int mChecks, mLost, mPingSum, mPingN, mNetSum, mNetN, mRssiSum, mRssiN;
     private long mRx, mTx;
+
+    private int afterLeft;
+    private boolean inFailure;
+    private long soundAt;
+
+    /** About 5 minutes of checks are held back; after a failure the next 3 minutes are written too. */
+    private void record(String line) {
+        if (afterLeft > 0) {
+            Logs.append(this, Logs.DETAILS, null, line);
+            if (--afterLeft == 0) Logs.append(this, Logs.DETAILS, null, "--- end");
+            return;
+        }
+        recent.addLast(line);
+        while (recent.size() > 600) recent.removeFirst();
+    }
+
+    private void alarm() {
+        long now = System.currentTimeMillis();
+        if (!P.on(this, "sound", false) || now - soundAt < 30_000) return;
+        soundAt = now;
+        try { RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play(); }
+        catch (Exception ignored) { }
+    }
 
     static void start(Context c) {
         Intent i = new Intent(c, MonitorService.class);
@@ -90,6 +114,10 @@ public class MonitorService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && "switch".equals(i.getAction())) switchNow = true;
+        if (i != null && "test".equals(i.getAction())) {
+            Context app = getApplicationContext();
+            new Thread(() -> Speed.test(app)).start();
+        }
         if (i != null && "pause".equals(i.getAction())) {
             boolean p = !P.on(this, "paused", false);
             P.set(this, "paused", p);
@@ -117,6 +145,7 @@ public class MonitorService extends Service {
                 if (!P.on(this, "paused", false) && (Net.wifiConnected(this) || Net.wired(this))) {
                     int ms = Net.internet(this);
                     S.net = ms;
+                    Net.quality(ms);
                     if (ms < 0) netFails++; else { netFails = 0; mNetSum += ms; mNetN++; }
                 } else { netFails = 0; S.net = -1; }
                 int wait = netFails > 0 ? 1 : 5;
@@ -124,6 +153,7 @@ public class MonitorService extends Service {
                 if (++n % 6 == 0) {
                     Updater.maybe(this);
                     Speed.maybe(this);
+                    Speed.watchPlace(this);
                 }
                 Connector.maybe(this);
             } catch (InterruptedException e) {
@@ -164,7 +194,8 @@ public class MonitorService extends Service {
         if (!Net.wifi(this).isWifiEnabled()) { show(PAUSED, "Wi-Fi is off", ""); Net.sleep(1000); return; }
 
         if (!Net.wifiConnected(this)) {
-            if (downSince == 0) { downSince = now; Logs.event(this, "drop", S.network, "Wi-Fi disconnected"); dump("Wi-Fi disconnected"); }
+            if (downSince == 0) { downSince = now; Logs.event(this, "drop", S.network, "Wi-Fi disconnected"); dump("Wi-Fi disconnected"); alarm(); }
+            record(Logs.now() + " not connected");
             show(DOWN, "Not connected", S.network);
             S.rssi = -127;
             S.ping = -1;
@@ -188,8 +219,7 @@ public class MonitorService extends Service {
         mChecks++;
         if (ping >= 0) { gwAnswered = true; gwFails = 0; mPingSum += ping; mPingN++; }
         else if (gwAnswered) { gwFails++; S.lost++; mLost++; }   // routers that never answer ping are not counted
-        recent.addLast(Logs.now() + " " + ssid + " signal " + rssi + " router " + ms(ping) + " internet " + ms(S.net));
-        while (recent.size() > 120) recent.removeFirst();
+        record(Logs.now() + " " + ssid + " signal " + rssi + " router " + ms(ping) + " internet " + ms(S.net));
 
         boolean routerDown = gwFails >= P.misses(this);
         boolean netDown = netFails >= P.misses(this);
@@ -197,12 +227,21 @@ public class MonitorService extends Service {
         else if (rssi < -75 || gwFails > 0 || netFails > 0) show(WEAK, "Weak connection", ssid);
         else show(OK, "Connected", ssid);
 
+        if (!routerDown && !netDown) inFailure = false;
+        else if (!inFailure) {
+            inFailure = true;
+            String why = routerDown ? "router stopped answering" : "no internet";
+            Logs.event(this, "failure", ssid, why);
+            dump(why);
+            alarm();
+        }
+
         if (switchNow) { switchNow = false; switchBest("asked by you", true); return; }
         if (routerDown || netDown) {
             if (now - lastSwitchAt > 8000) switchBest(routerDown ? "router stopped answering" : "no internet", true);
         } else if (rssi < -78 && now - lastSwitchAt > P.holdS(this) * 1000L && P.on(this, "weakSwitch", true)) {
             switchBest("weak signal " + rssi + " dBm", false);
-        } else if (rssi < -70 && now - lastScan > 30_000) {
+        } else if (rssi < -70 && now - lastScan > 30_000 && P.on(this, "prepare", true)) {
             scan();
         }
     }
@@ -239,7 +278,7 @@ public class MonitorService extends Service {
         if (!failure && (best.rssi < -70 || score(best, order) < current + 12)) { lastSwitchAt = now; return; }
 
         String from = S.network;
-        if (failure && !from.isEmpty() && !reason.startsWith("asked")) { bad.put(from, now); dump(reason); }
+        if (failure && !from.isEmpty() && !reason.startsWith("asked")) { bad.put(from, now); }
         show(WEAK, "Switching", best.ssid);
         long t = System.currentTimeMillis();
         boolean ok = Net.connect(this, best.id, best.ssid, 8000);
@@ -269,6 +308,7 @@ public class MonitorService extends Service {
         Logs.append(this, Logs.DETAILS, null, "--- " + Logs.now() + " " + why);
         for (String s : recent) Logs.append(this, Logs.DETAILS, null, s);
         recent.clear();
+        afterLeft = 360;
     }
 
     private void minute(long now) {

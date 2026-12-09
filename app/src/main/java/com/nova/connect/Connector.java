@@ -89,10 +89,15 @@ final class Connector {
         Reply r = http(c, "GET", "repos/" + repo(c), null);
         if (r.code != 200) throw new Exception("GitHub " + r.code);
         if (!new JSONObject(r.body).optBoolean("private")) { setOn(c, false); P.set(c, "tcStatus", "Stopped: the repository is public"); return; }
+        cleanUp(c);
         r = http(c, "GET", "repos/" + repo(c) + "/contents/" + DIR + "/requests", null);
         if (r.code == 404) { P.set(c, "tcStatus", "Connected " + Logs.now() + ", no request waiting"); return; }
         if (r.code != 200) throw new Exception("GitHub " + r.code);
         JSONArray a = new JSONArray(r.body);
+        java.util.HashSet<String> listed = new java.util.HashSet<>();
+        for (int i = 0; i < a.length(); i++) listed.add(a.getJSONObject(i).optString("name").replace(".json", "").replaceAll("[^A-Za-z0-9_.-]", ""));
+        for (String id : waiting(c))
+            if (!listed.contains(id)) P.sp(c).edit().remove("tcAsk_" + id).remove("tcTool_" + id).apply();
         for (int i = 0; i < a.length(); i++) {
             JSONObject f = a.getJSONObject(i);
             String name = f.optString("name");
@@ -123,6 +128,7 @@ final class Connector {
             Reply w = http(c, "PUT", "repos/" + repo(c) + "/contents/" + DIR + "/responses/" + id + ".md", put);
             if (w.code != 200 && w.code != 201 && w.code != 422) throw new Exception("GitHub " + w.code + " writing the answer");
             http(c, "DELETE", "repos/" + repo(c) + "/contents/" + path, new JSONObject().put("message", "done " + id).put("sha", f.optString("sha")));
+            P.set(c, "tcSent_" + id, System.currentTimeMillis());
             P.sp(c).edit().remove("tcAsk_" + id).remove("tcDec_" + id).remove("tcTool_" + id).apply();
             ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(id, 30);
             Logs.event(c, "connector", "", tool + ": " + dec);
@@ -130,10 +136,40 @@ final class Connector {
         P.set(c, "tcStatus", "Connected " + Logs.now());
     }
 
+    /** Removes this device's answers after 7 days. */
+    private static void cleanUp(Context c) throws Exception {
+        for (String k : new java.util.ArrayList<>(P.sp(c).getAll().keySet())) {
+            if (!k.startsWith("tcSent_") || System.currentTimeMillis() - P.time(c, k) < 7 * 24 * 3600_000L) continue;
+            String path = "repos/" + repo(c) + "/contents/" + DIR + "/responses/" + k.substring(7) + ".md";
+            Reply r = http(c, "GET", path, null);
+            if (r.code == 200) r = http(c, "DELETE", path, new JSONObject().put("message", "old answer").put("sha", new JSONObject(r.body).optString("sha")));
+            if (r.code == 200 || r.code == 404) P.sp(c).edit().remove(k).apply();
+        }
+    }
+
+    /** Requests still waiting for Allow or Deny. */
+    static java.util.List<String> waiting(Context c) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (String k : P.sp(c).getAll().keySet())
+            if (k.startsWith("tcAsk_") && P.str(c, "tcDec_" + k.substring(6), "").isEmpty()) out.add(k.substring(6));
+        return out;
+    }
+
+    static void allowAll(Context c) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        for (String id : waiting(c)) {
+            P.set(c, "tcDec_" + id, "allow");
+            nm.cancel(id, 30);
+        }
+        nm.cancel(31);
+        last = 0;
+        maybe(c);
+    }
+
     private static String run(Context c, String tool) {
         switch (tool) {
             case "status": return MonitorService.statusText(c) + "\n\nPermissions:\n" + MainActivity.permissionText(c);
-            case "errors": return filter(Logs.tail(c, Logs.EVENTS, 1000), ",error,");
+            case "errors": return filter(Logs.tail(c, Logs.EVENTS, 1000), ",error,") + "\n" + filter(Logs.tail(c, Logs.EVENTS, 1000), ",crash,") + "\n" + join(Logs.tail(c, Logs.CRASHES, 80));
             case "history": return join(Logs.tail(c, Logs.EVENTS, 300));
             case "performance": return join(Logs.tail(c, Logs.MINUTES, 240)) + "\n" + join(Logs.tail(c, Logs.SPEED, 30));
             case "report": return Logs.report(c, true);
@@ -154,7 +190,7 @@ final class Connector {
     private static String filter(List<String> l, String word) {
         StringBuilder s = new StringBuilder();
         for (String x : l) if (x.contains(word)) s.append(x).append('\n');
-        return s.length() == 0 ? "No errors recorded" : s.toString();
+        return s.length() == 0 ? "None recorded" : s.toString();
     }
 
     private static void ask(Context c, String id, String tool) {
@@ -171,6 +207,13 @@ final class Connector {
             .addAction(new Notification.Action.Builder(0, "ALLOW", PendingIntent.getBroadcast(c, 31, yes, PendingIntent.FLAG_UPDATE_CURRENT)).build())
             .addAction(new Notification.Action.Builder(0, "DENY", PendingIntent.getBroadcast(c, 32, no, PendingIntent.FLAG_UPDATE_CURRENT)).build());
         nm.notify(id, 30, b.build());
+        int n = waiting(c).size();
+        if (n < 2) return;
+        Notification.Builder all = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, "update") : new Notification.Builder(c);
+        Intent every = new Intent(c, ConnectorReceiver.class).setAction("allowall:");
+        nm.notify(31, all.setSmallIcon(R.drawable.stat).setContentTitle(n + " Claude requests waiting").setContentIntent(open)
+            .addAction(new Notification.Action.Builder(0, "ALLOW ALL", PendingIntent.getBroadcast(c, 33, every, PendingIntent.FLAG_UPDATE_CURRENT)).build())
+            .build());
     }
 
     static void decide(Context c, String id, boolean allow) {

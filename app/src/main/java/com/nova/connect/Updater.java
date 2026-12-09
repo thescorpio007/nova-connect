@@ -154,15 +154,19 @@ final class Updater {
     }
 
     private static void tell(Context c, int build) {
+        note(c, 20, "Nova Connect build " + build + " is ready", "Tap to install", "update");
+    }
+
+    /** A one-off notification that opens the given page. */
+    static void note(Context c, int id, String title, String text, String page) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel("update", "Updates and requests", NotificationManager.IMPORTANCE_HIGH));
             b = new Notification.Builder(c, "update");
         } else b = new Notification.Builder(c);
-        PendingIntent open = PendingIntent.getActivity(c, 20, new Intent(c, MainActivity.class).putExtra("page", "update"), PendingIntent.FLAG_UPDATE_CURRENT);
-        nm.notify(20, b.setSmallIcon(R.drawable.stat).setContentTitle("Nova Connect build " + build + " is ready")
-            .setContentText("Tap to install").setContentIntent(open).setAutoCancel(true).build());
+        PendingIntent open = PendingIntent.getActivity(c, id, new Intent(c, MainActivity.class).putExtra("page", page), PendingIntent.FLAG_UPDATE_CURRENT);
+        nm.notify(id, b.setSmallIcon(R.drawable.stat).setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build());
     }
 
     static String install(Activity a) {

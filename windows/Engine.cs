@@ -26,6 +26,52 @@ namespace NovaConnect
         static volatile int netFails;
 
         public static void SwitchNow() { switchNow = true; }
+
+        static readonly Queue<int> window = new Queue<int>();
+        static int afterLeft;
+        static bool inFailure;
+        static DateTime soundAt = DateTime.MinValue;
+
+        /// <summary>Keeps the last 60 internet checks (-1 = lost).</summary>
+        static void Quality(int ms) { lock (window) { window.Enqueue(ms); while (window.Count > 60) window.Dequeue(); } }
+
+        public static string Variation
+        {
+            get
+            {
+                lock (window)
+                {
+                    var ok = window.Where(v => v >= 0).ToList();
+                    if (ok.Count < 2) return "-";
+                    return (int)ok.Skip(1).Select((v, i) => (double)Math.Abs(v - ok[i])).Average() + " ms";
+                }
+            }
+        }
+
+        public static string LostPercent
+        {
+            get { lock (window) return window.Count == 0 ? "-" : window.Count(v => v < 0) * 100 / window.Count + " %"; }
+        }
+
+        /// <summary>About 5 minutes of checks are held back; after a failure the next 3 minutes are written too.</summary>
+        static void Record(string line)
+        {
+            if (afterLeft > 0)
+            {
+                Logs.Append(Logs.Details, null, line);
+                if (--afterLeft == 0) Logs.Append(Logs.Details, null, "--- end");
+                return;
+            }
+            Recent.Enqueue(line);
+            while (Recent.Count > 600) Recent.Dequeue();
+        }
+
+        static void Alarm()
+        {
+            if (!Cfg.On("sound", false) || (DateTime.Now - soundAt).TotalSeconds < 30) return;
+            soundAt = DateTime.Now;
+            try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
+        }
         public static bool Paused { get { return Cfg.On("paused", false); } }
 
         public static void TogglePause()
@@ -120,12 +166,14 @@ namespace NovaConnect
                     {
                         int ms = CheckInternet();
                         Internet = ms;
+                        Quality(ms);
                         netFails = ms < 0 ? netFails + 1 : 0;
                         if (ms >= 0) { mNet += ms; mNetN++; }
                     }
                     else { netFails = 0; Internet = -1; }
                     Updater.Maybe();
                     Speed.Maybe();
+                    Speed.WatchPlace();
                     Connector.Maybe();
                 }
                 catch (Exception e) { Logs.Event("error", Network, e.Message); }
@@ -189,7 +237,8 @@ namespace NovaConnect
             if (!cur.Connected)
             {
                 if (cable) { Show(netFails >= 2 ? Level.Down : Level.Ok, netFails >= 2 ? "No internet on cable" : "Wired connection", "Ethernet"); Thread.Sleep(1000); return; }
-                if (downSince == null) { downSince = now; Logs.Event("drop", Network, "Wi-Fi disconnected"); Dump("Wi-Fi disconnected"); }
+                if (downSince == null) { downSince = now; Logs.Event("drop", Network, "Wi-Fi disconnected"); Dump("Wi-Fi disconnected"); Alarm(); }
+                Record(Logs.Now + " not connected");
                 Show(Level.Down, "Not connected", Network);
                 Signal = -1; Ping = -1;
                 if (switchNow || (now - downSince.Value).TotalSeconds >= 2.5) { switchNow = false; SwitchBest("not connected", true); }
@@ -206,14 +255,23 @@ namespace NovaConnect
             Checks++; mChecks++;
             if (ping >= 0) { gwAnswered = true; gwFails = 0; mPing += ping; mPingN++; }
             else if (gwAnswered) { gwFails++; Lost++; mLost++; }
-            Recent.Enqueue(Logs.Now + " " + name + " signal " + cur.Signal + "% router " + Ms(ping) + " internet " + Ms(Internet));
-            while (Recent.Count > 120) Recent.Dequeue();
+            Record(Logs.Now + " " + name + " signal " + cur.Signal + "% router " + Ms(ping) + " internet " + Ms(Internet));
 
             int misses = Cfg.Num("misses", 2);
             bool routerDown = gwFails >= misses, netDown = netFails >= misses;
             if (routerDown || netDown) Show(Level.Down, routerDown ? "Router not answering" : "No internet", name);
             else if (cur.Signal < 45 || gwFails > 0 || netFails > 0) Show(Level.Weak, "Weak connection", name);
             else Show(Level.Ok, "Connected", name);
+
+            if (!routerDown && !netDown) inFailure = false;
+            else if (!inFailure)
+            {
+                inFailure = true;
+                var why = routerDown ? "router stopped answering" : "no internet";
+                Logs.Event("failure", name, why);
+                Dump(why);
+                Alarm();
+            }
 
             if (switchNow) { switchNow = false; SwitchBest("asked by you", true); return; }
             if (routerDown || netDown)
@@ -222,7 +280,7 @@ namespace NovaConnect
             }
             else if (cur.Signal < 35 && (now - lastSwitch).TotalSeconds > Cfg.Num("holdS", 60) && Cfg.On("weakSwitch", true))
                 SwitchBest("weak signal " + cur.Signal + "%", false);
-            else if (cur.Signal < 50 && (now - lastScan).TotalSeconds > 30) { lastScan = now; Wlan.Scan(); }
+            else if (cur.Signal < 50 && (now - lastScan).TotalSeconds > 30 && Cfg.On("prepare", true)) { lastScan = now; Wlan.Scan(); }
         }
 
         static int Score(Wlan.Network n, List<string> order)
@@ -255,7 +313,7 @@ namespace NovaConnect
             if (!failure && (best.Signal < 55 || Score(best, order) < current + 20)) { lastSwitch = now; return; }
 
             var from = Network;
-            if (failure && from.Length > 0 && !asked) { Bad[from] = now; Dump(reason); }
+            if (failure && from.Length > 0 && !asked) { Bad[from] = now; }
             Show(Level.Weak, "Switching", best.Profile);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             bool ok = false;
@@ -295,6 +353,7 @@ namespace NovaConnect
             Logs.Append(Logs.Details, null, "--- " + Logs.Now + " " + why);
             foreach (var s in Recent) Logs.Append(Logs.Details, null, s);
             Recent.Clear();
+            afterLeft = 360;
         }
 
         static void Minute(DateTime now)
@@ -313,6 +372,17 @@ namespace NovaConnect
     static class Speed
     {
         static int busy;
+        static DateTime placeAt = DateTime.MinValue;
+        /// <summary>Set when the internet location changes; the tray shows it once.</summary>
+        public static volatile string Warning;
+
+        /// <summary>With the warning on, the location is looked up every 30 minutes.</summary>
+        public static void WatchPlace()
+        {
+            if (!Cfg.On("warnPlace", true) || Engine.State != Level.Ok || (DateTime.Now - placeAt).TotalMinutes < 30) return;
+            placeAt = DateTime.Now;
+            ThreadPool.QueueUserWorkItem(_ => { try { Location(); } catch { } });
+        }
 
         public static void Location()
         {
@@ -331,7 +401,11 @@ namespace NovaConnect
             Cfg.Set("locCountry", country);
             Cfg.Set("locCity", get(o, "city"));
             Cfg.Set("locIsp", get(o.ContainsKey("connection") ? o["connection"] as Dictionary<string, object> : null, "isp"));
-            if (old.Length > 0 && old != country && Cfg.On("warnPlace", true)) Logs.Event("location", Engine.Network, "internet location changed from " + old + " to " + country);
+            if (old.Length > 0 && old != country)
+            {
+                Logs.Event("location", Engine.Network, "internet location changed from " + old + " to " + country);
+                if (Cfg.On("warnPlace", true)) Warning = old + " to " + country;
+            }
         }
 
         public static string Test()
@@ -340,7 +414,7 @@ namespace NovaConnect
             try
             {
                 try { Location(); } catch (Exception e) { Logs.Event("error", "", "location: " + e.Message); }
-                var q = (HttpWebRequest)WebRequest.Create("https://speed.cloudflare.com/__down?bytes=20000000");
+                var q = (HttpWebRequest)WebRequest.Create("https://speed.cloudflare.com/__down?bytes=" + Cfg.Num("dataMb", 25) * 800000L);
                 q.UserAgent = "NovaConnect";
                 q.Timeout = 15000;
                 long bytes = 0;
@@ -353,7 +427,7 @@ namespace NovaConnect
                     while ((n = s.Read(buf, 0, buf.Length)) > 0) { bytes += n; if (sw.ElapsedMilliseconds > 8000) break; }
                 }
                 double down = bytes * 8.0 / Math.Max(1, sw.ElapsedMilliseconds) / 1000.0;
-                int size = (int)Math.Max(500000, Math.Min(5000000, down * 1000000 / 8 * 2));
+                int size = (int)Math.Max(500000, Math.Min(Cfg.Num("dataMb", 25) * 200000.0, down * 1000000 / 8 * 2));
                 var u = (HttpWebRequest)WebRequest.Create("https://speed.cloudflare.com/__up");
                 u.UserAgent = "NovaConnect";
                 u.Method = "POST";

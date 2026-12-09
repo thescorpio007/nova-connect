@@ -22,6 +22,9 @@ namespace NovaConnect
             using (var one = new Mutex(true, "NovaConnect.A.HAMROUNI", out first))
             {
                 if (!first) return;
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += (s, e) => Logs.Crash(e.Exception);
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => Logs.Crash(e.ExceptionObject as Exception);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 var form = new MainForm(args.Contains("--tray"));
@@ -45,6 +48,8 @@ namespace NovaConnect
         int ticks;
         bool quitting;
         int notified;
+        int balloonPage = 7;
+        string homeNetwork = "";
 
         static Color ColorOf(Level l)
         {
@@ -103,6 +108,7 @@ namespace NovaConnect
 
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open Nova Connect", null, (s, e) => Open());
+            menu.Items.Add("Test now", null, (s, e) => ThreadPool.QueueUserWorkItem(_ => Speed.Test()));
             menu.Items.Add("Switch network now", null, (s, e) => Engine.SwitchNow());
             menu.Items.Add("Pause or resume", null, (s, e) => Engine.TogglePause());
             menu.Items.Add("Exit", null, (s, e) => { quitting = true; tray.Visible = false; Context.ExitThread(); });
@@ -111,7 +117,7 @@ namespace NovaConnect
             tray.Text = "Nova Connect";
             tray.Visible = true;
             tray.DoubleClick += (s, e) => Open();
-            tray.BalloonTipClicked += (s, e) => { Open(); nav.SelectedIndex = 7; };
+            tray.BalloonTipClicked += (s, e) => { Open(); nav.SelectedIndex = balloonPage; };
 
             FormClosing += (s, e) => { if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
             timer.Tick += (s, e) => Tick();
@@ -149,29 +155,41 @@ namespace NovaConnect
             if (Updater.Ready != null && notified != Cfg.Num("updBuild", 0))
             {
                 notified = Cfg.Num("updBuild", 0);
+                balloonPage = 7;
                 tray.ShowBalloonTip(8000, "Nova Connect build " + notified + " is ready", "Click to install", ToolTipIcon.Info);
             }
+            if (Speed.Warning != null)
+            {
+                balloonPage = 3;
+                tray.ShowBalloonTip(8000, "Internet location changed", Speed.Warning, ToolTipIcon.Warning);
+                Speed.Warning = null;
+            }
             if (!Visible) return;
+            if (nav.SelectedIndex == 0 && homeNetwork != Engine.Network) Render();
             foreach (var a in live) a();
             ticks++;
         }
 
-        bool? AskUser(string tool)
+        int? AskUser(string tool, int more)
         {
-            bool? answer = null;
+            int? answer = null;
             using (var done = new ManualResetEvent(false))
             {
                 Form f = null;
                 BeginInvoke((Action)(() =>
                 {
-                    f = new Form { Text = "Nova Connect · Claude asks", ClientSize = new Size(400, 130), StartPosition = FormStartPosition.CenterScreen, TopMost = true, FormBorderStyle = FormBorderStyle.FixedDialog, Font = Font, MinimizeBox = false, MaximizeBox = false };
-                    f.Controls.Add(new Label { Text = "Claude asks to run: " + tool + "\nAllow this request?", Location = new Point(16, 16), AutoSize = true });
-                    var yes = new Button { Text = "Allow", Location = new Point(190, 80), Size = new Size(90, 32) };
-                    var no = new Button { Text = "Deny", Location = new Point(292, 80), Size = new Size(90, 32) };
-                    yes.Click += (s, e) => { answer = true; f.Close(); };
-                    no.Click += (s, e) => { answer = false; f.Close(); };
-                    f.Controls.Add(yes);
-                    f.Controls.Add(no);
+                    f = new Form { Text = "Nova Connect · Claude asks", ClientSize = new Size(440, 140), StartPosition = FormStartPosition.CenterScreen, TopMost = true, FormBorderStyle = FormBorderStyle.FixedDialog, Font = Font, MinimizeBox = false, MaximizeBox = false };
+                    f.Controls.Add(new Label { Text = "Claude asks to run: " + tool + (more > 0 ? "\n" + more + " more request(s) waiting" : "") + "\nAllow?", Location = new Point(16, 16), AutoSize = true });
+                    Func<string, int, int, Button> make = (text, x, value) =>
+                    {
+                        var b = new Button { Text = text, Location = new Point(x, 92), Size = new Size(100, 32) };
+                        b.Click += (s, e) => { answer = value; f.Close(); };
+                        f.Controls.Add(b);
+                        return b;
+                    };
+                    if (more > 0) make("Allow all", 110, 2);
+                    make("Allow", 218, 1);
+                    var no = make("Deny", 326, 0);
                     f.FormClosed += (s, e) => done.Set();
                     f.Show();
                     f.ActiveControl = no;
@@ -257,6 +275,7 @@ namespace NovaConnect
             switch (i)
             {
                 case 0:
+                    homeNetwork = Engine.Network;
                     var title = Text_("", 22, true, Grey);
                     var name = Text_("", 12, false, Grey);
                     Action paint = () => { title.Text = "●  " + Engine.Title.ToUpperInvariant(); title.ForeColor = ColorOf(Engine.State); name.Text = Engine.Network; };
@@ -266,12 +285,25 @@ namespace NovaConnect
                     Watch("Internet answer", () => Engine.Ms(Engine.Internet));
                     Watch("Signal", () => Engine.Signal < 0 ? "-" : Engine.Signal + " %");
                     Watch("Traffic now", () => Engine.Rate / 1024 + " KB/s");
+                    Watch("Download / upload", () => Cfg.Str("down", "-") + " / " + Cfg.Str("up", "-") + " Mbps");
+                    Watch("Internet location", () => Cfg.Str("locCountry", "-") + (Cfg.On("showPlace", true) ? ", " + Cfg.Str("locCity", "-") : ""));
                     Watch("Last switch", () => Cfg.Str("lastSwitch", "none yet"));
+                    Watch("VPN", () => Engine.VpnOn() ? "On" : "Off");
                     Watch("Wi-Fi message", () => Wlan.LastError);
                     Button test = null;
                     test = Button_("Test now", () => Background_(test, Speed.Test), true);
                     Button_("Switch now", Engine.SwitchNow);
                     Button_(Engine.Paused ? "Resume monitoring" : "Pause monitoring", () => { Engine.TogglePause(); Render(); });
+                    Text_("SAVED NETWORKS, BEST FIRST", 10, true, Blue);
+                    var mine = Cfg.List("order");
+                    var skip = Cfg.List("never");
+                    int rank = 1;
+                    foreach (var n in Wlan.Saved().OrderBy(x => mine.Contains(x.Profile) ? mine.IndexOf(x.Profile) : 99).ThenByDescending(x => x.Signal).Take(5))
+                    {
+                        var state = n.Profile == Engine.Network ? "In use" : skip.Contains(n.Profile) ? "Never" : !n.Visible ? "Out of range" : n.Signal < 45 ? "Weak" : "Ready";
+                        Text_("●  " + rank++ + "  " + n.Profile + "   ·   " + state, 10, false,
+                            state == "In use" ? ColorOf(Engine.State) : state == "Ready" ? ColorOf(Level.Ok) : state == "Weak" ? ColorOf(Level.Weak) : ColorOf(Level.Paused));
+                    }
                     break;
                 case 1:
                     Text_("Click a network to change its use: Normal, 1st choice, or Never.", 10, false, Grey);
@@ -303,25 +335,34 @@ namespace NovaConnect
                     Choose("Switch after", "misses", 2, new[] { 2, 3, 5 }, new[] { "2 missed checks", "3 missed checks", "5 missed checks" });
                     Choose("Hold before leaving a weak network", "holdS", 60, new[] { 30, 60, 180 }, new[] { "30 s", "60 s", "3 min" });
                     Check("Move when the signal is weak", Cfg.On("weakSwitch", true), v => Cfg.Set("weakSwitch", v));
+                    Check("Prepare backup when the signal is low", Cfg.On("prepare", true), v => Cfg.Set("prepare", v));
                     break;
                 case 3:
                     Watch("Download", () => Cfg.Str("down", "-") + " Mbps");
                     Watch("Upload", () => Cfg.Str("up", "-") + " Mbps");
                     Watch("Tested", () => Cfg.Str("speedAt", "never"));
                     Watch("Internet delay", () => Engine.Ms(Engine.Internet));
-                    Watch("Lost checks", () => Engine.Lost + " of " + Engine.Checks);
+                    Watch("Delay variation", () => Engine.Variation);
+                    Watch("Lost requests", () => Engine.LostPercent);
+                    Watch("Lost router checks", () => Engine.Lost + " of " + Engine.Checks);
                     Watch("Public IP address", () => Cfg.Str("locIp", "-"));
                     Watch("Country", () => Cfg.Str("locCountry", "-"));
-                    Watch("City (approximate)", () => Cfg.Str("locCity", "-"));
-                    Watch("Provider", () => Cfg.Str("locIsp", "-"));
+                    if (Cfg.On("showPlace", true))
+                    {
+                        Watch("City (approximate)", () => Cfg.Str("locCity", "-"));
+                        Watch("Provider", () => Cfg.Str("locIsp", "-"));
+                    }
                     Watch("Seen through VPN", () => Engine.VpnOn() ? "Yes" : "No");
                     Button run = null;
                     run = Button_("Run speed test", () => Background_(run, Speed.Test), true);
                     Choose("Automatic test when idle", "speedHours", 6, new[] { 0, 6, 24 }, new[] { "Off", "Every 6 h", "Once a day" });
-                    Check("Record a change of country", Cfg.On("warnPlace", true), v => Cfg.Set("warnPlace", v));
+                    Choose("Data limit per test", "dataMb", 25, new[] { 10, 25, 50 }, new[] { "10 MB", "25 MB", "50 MB" });
+                    Check("Show city and provider", Cfg.On("showPlace", true), v => { Cfg.Set("showPlace", v); BeginInvoke((Action)Render); });
+                    Check("Warn if the location changes", Cfg.On("warnPlace", true), v => Cfg.Set("warnPlace", v));
                     break;
                 case 4:
                     Check("Start with Windows, hidden next to the clock", Autostart, v => Autostart = v);
+                    Check("Sound on failure", Cfg.On("sound", false), v => Cfg.Set("sound", v));
                     Text_("The lamp next to the clock: green connected, amber weak or switching, red no internet, grey paused. If it is hidden, drag it from the ^ list onto the taskbar.", 10, false, Grey);
                     Text_("Windows 11 needs Location on, and 'Let desktop apps access your location', to list Wi-Fi networks.", 10, false, Grey);
                     Button_("Open Location settings", () => Start("ms-settings:privacy-location"));
@@ -329,6 +370,8 @@ namespace NovaConnect
                 case 5:
                     Button_("Save full report (text)", () => SaveReport(), true);
                     Button_("Open the history folder (CSV for Excel)", () => Start(App.Home));
+                    Button_("Back up settings", () => MessageBox.Show(this, Backup.Save(), "Nova Connect"));
+                    Button_("Restore settings", () => { MessageBox.Show(this, Backup.Restore(), "Nova Connect"); Render(); });
                     var list = new ListBox { Size = new Size(600, 260), Margin = new Padding(0, 10, 0, 0), HorizontalScrollbar = true };
                     foreach (var s in Enumerable.Reverse(Logs.Tail(Logs.Events, 100))) list.Items.Add(s.Replace(",", "  "));
                     Add(list);

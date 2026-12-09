@@ -15,7 +15,7 @@ The app only uses networks already saved on the device. It never reads or stores
 Android: `Download/NovaConnect`. Windows: `Documents\NovaConnect`. Plain CSV and text files; the app never deletes them.
 
 ## Claude connector
-Off by default, switches off after 24 hours, every request needs Allow. Private repository only.
+Off by default, switches off after 24 hours, every request needs Allow (Allow all when several wait). Answers are removed after 7 days. Private repository only.
 Requests: `connect/android/requests/<id>.json` or `connect/windows/requests/<id>.json`, content
 `{"tool":"status","args":{}}`. Answers appear in the matching `responses/<id>.md`.
 Tools: status, errors, history, performance, report, self_test, speed_test.

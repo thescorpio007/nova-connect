@@ -69,7 +69,7 @@ namespace NovaConnect
     /// <summary>History as plain files in Documents\NovaConnect. The app never deletes it.</summary>
     static class Logs
     {
-        public const string Events = "events.csv", Minutes = "minutes.csv", Speed = "speed.csv", Details = "failures.txt";
+        public const string Events = "events.csv", Minutes = "minutes.csv", Speed = "speed.csv", Details = "failures.txt", Crashes = "crashes.txt";
         static readonly object Gate = new object();
         public static string Now { get { return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"); } }
 
@@ -99,6 +99,13 @@ namespace NovaConnect
             Append(Events, "time,type,network,detail", Now + "," + type + "," + Csv(network) + "," + Csv(detail));
         }
 
+        public static void Crash(Exception e)
+        {
+            if (e == null) return;
+            Append(Crashes, null, "--- " + Now + " build " + App.Build + "\r\n" + e);
+            Event("crash", "", e.GetType().Name + ": " + e.Message);
+        }
+
         public static List<string> Tail(string name, int n)
         {
             lock (Gate)
@@ -126,10 +133,11 @@ namespace NovaConnect
             s.AppendLine("NOVA CONNECT REPORT (Windows)").AppendLine(Now + " · build " + App.Build)
              .AppendLine(Environment.OSVersion + (Environment.Is64BitOperatingSystem ? " 64-bit" : " 32-bit")).AppendLine()
              .AppendLine("STATUS").AppendLine(Engine.StatusText());
+            Section(s, "CRASHES (last 80 lines)", Tail(Crashes, 80));
             Section(s, "EVENTS (last 300)", Tail(Events, 300));
             Section(s, "SPEED TESTS (last 50)", Tail(Speed, 50));
             Section(s, "MINUTE SUMMARY (last 180)", Tail(Minutes, 180));
-            Section(s, "CHECKS AROUND FAILURES (last 200 lines)", Tail(Details, 200));
+            Section(s, "CHECKS AROUND FAILURES (last 1000 lines)", Tail(Details, 1000));
             return hide ? Hide(s.ToString()) : s.ToString();
         }
 
@@ -153,6 +161,39 @@ namespace NovaConnect
             if (string.IsNullOrEmpty(ssid)) return;
             var l = Cfg.List("seenNames");
             if (!l.Contains(ssid)) { l.Add(ssid); Cfg.Set("seenNames", string.Join("\n", l)); }
+        }
+    }
+}
+
+namespace NovaConnect
+{
+    /// <summary>Saves and restores the settings (never the GitHub key).</summary>
+    static class Backup
+    {
+        static readonly string[] Keys = { "checkMs", "misses", "holdS", "weakSwitch", "prepare", "speedHours", "dataMb", "warnPlace", "showPlace", "sound", "order", "never", "tcRepo" };
+        static string FilePath { get { return Path.Combine(App.Home, "settings-backup.json"); } }
+
+        public static string Save()
+        {
+            try
+            {
+                var map = Keys.Where(k => Cfg.Str(k, null) != null).ToDictionary(k => k, k => Cfg.Str(k));
+                File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(map));
+                return "Settings saved to " + FilePath;
+            }
+            catch (Exception e) { return "Could not save: " + e.Message; }
+        }
+
+        public static string Restore()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return "No saved settings found";
+                var map = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(FilePath));
+                foreach (var k in Keys) if (map.ContainsKey(k)) Cfg.Set(k, map[k]);
+                return "Settings restored";
+            }
+            catch (Exception e) { return "Could not restore: " + e.Message; }
         }
     }
 }

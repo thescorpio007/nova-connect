@@ -10,7 +10,7 @@ import java.util.*;
 
 /** History kept as plain files in Download/NovaConnect (app folder until storage is allowed). Nothing is deleted by the app. */
 final class Logs {
-    static final String EVENTS = "events.csv", MINUTES = "minutes.csv", SPEED = "speed.csv", DETAILS = "failures.txt";
+    static final String EVENTS = "events.csv", MINUTES = "minutes.csv", SPEED = "speed.csv", DETAILS = "failures.txt", CRASHES = "crashes.txt";
 
     static String time(long t) { return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(t)); }
     static String now() { return time(System.currentTimeMillis()); }
@@ -45,6 +45,13 @@ final class Logs {
         append(c, EVENTS, "time,type,network,detail", now() + "," + type + "," + csv(network) + "," + csv(text));
     }
 
+    static void crash(Context c, String thread, Throwable e) {
+        StringWriter w = new StringWriter();
+        e.printStackTrace(new PrintWriter(w));
+        append(c, CRASHES, null, "--- " + now() + " build " + Updater.current(c) + " thread " + thread + "\n" + w);
+        event(c, "crash", "", String.valueOf(e));
+    }
+
     /** The last n lines of a file (reads only the end, so large histories stay fast). */
     static synchronized List<String> tail(Context c, String name, int n) {
         File f = new File(dir(c), name);
@@ -69,10 +76,11 @@ final class Logs {
         s.append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" · Android ").append(Build.VERSION.RELEASE).append("\n\n");
         s.append("STATUS\n").append(MonitorService.statusText(c)).append("\n\n");
         s.append("PERMISSIONS\n").append(MainActivity.permissionText(c)).append('\n');
+        section(s, "CRASHES (last 80 lines)", tail(c, CRASHES, 80));
         section(s, "EVENTS (last 300)", tail(c, EVENTS, 300));
         section(s, "SPEED TESTS (last 50)", tail(c, SPEED, 50));
         section(s, "MINUTE SUMMARY (last 180)", tail(c, MINUTES, 180));
-        section(s, "CHECKS AROUND FAILURES (last 200 lines)", tail(c, DETAILS, 200));
+        section(s, "CHECKS AROUND FAILURES (last 1000 lines)", tail(c, DETAILS, 1000));
         String out = s.toString();
         return hideNames ? hide(c, out) : out;
     }
