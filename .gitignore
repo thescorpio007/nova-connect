@@ -1,0 +1,8 @@
+*.jks
+keystore/signing.properties
+build/
+.gradle/
+bin/
+obj/
+*.apk
+*.exe

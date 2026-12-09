@@ -1,0 +1,377 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace NovaConnect
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            bool first;
+            using (var one = new Mutex(true, "NovaConnect.A.HAMROUNI", out first))
+            {
+                if (!first) return;
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                var form = new MainForm(args.Contains("--tray"));
+                Application.Run(form.Context);
+            }
+        }
+    }
+
+    sealed class MainForm : Form
+    {
+        static readonly Color Grey = Color.FromArgb(0x58, 0x59, 0x5B), Line = Color.FromArgb(0xD1, 0xD3, 0xD4), Blue = Color.FromArgb(0x33, 0x64, 0x7E);
+        static readonly string[] Pages = { "Home", "Networks", "Fast switching", "Speed and location", "Status and start", "History and share", "Claude connector", "Updates and about" };
+
+        public readonly ApplicationContext Context = new ApplicationContext();
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly FlowLayoutPanel body = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(24, 18, 12, 12) };
+        readonly ListBox nav = new ListBox { Dock = DockStyle.Left, Width = 230, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 40 };
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 700 };
+        readonly List<Action> live = new List<Action>();
+        readonly Dictionary<Level, Icon> icons = new Dictionary<Level, Icon>();
+        int ticks;
+        bool quitting;
+        int notified;
+
+        static Color ColorOf(Level l)
+        {
+            return l == Level.Ok ? Color.FromArgb(0x1E, 0x7A, 0x46) : l == Level.Weak ? Color.FromArgb(0xD0, 0x80, 0x00)
+                : l == Level.Down ? Color.FromArgb(0xD9, 0, 0) : Color.FromArgb(0x80, 0x82, 0x85);
+        }
+
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+
+        static Icon Lamp(Color c)
+        {
+            using (var b = new Bitmap(32, 32))
+            {
+                using (var g = Graphics.FromImage(b))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var br = new SolidBrush(c)) g.FillEllipse(br, 2, 2, 28, 28);
+                    g.DrawEllipse(Pens.White, 2, 2, 28, 28);
+                }
+                var h = b.GetHicon();
+                var icon = (Icon)Icon.FromHandle(h).Clone();
+                DestroyIcon(h);
+                return icon;
+            }
+        }
+
+        public MainForm(bool toTray)
+        {
+            Text = "Nova Connect · build " + App.Build;
+            ClientSize = new Size(900, 600);
+            MinimumSize = new Size(780, 520);
+            StartPosition = FormStartPosition.CenterScreen;
+            Font = new Font("Segoe UI", 10);
+            BackColor = Color.White;
+            ForeColor = Grey;
+            foreach (Level l in Enum.GetValues(typeof(Level))) icons[l] = Lamp(ColorOf(l));
+            Icon = icons[Level.Ok];
+
+            nav.Items.AddRange(Pages);
+            nav.DrawItem += (s, e) =>
+            {
+                if (e.Index < 0) return;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                using (var back = new SolidBrush(sel ? Color.FromArgb(0xE6, 0xED, 0xF1) : Color.White)) e.Graphics.FillRectangle(back, e.Bounds);
+                using (var f = new Font(Font, FontStyle.Bold))
+                {
+                    TextRenderer.DrawText(e.Graphics, (e.Index + 1).ToString("00") + "   " + Pages[e.Index], f, new Point(e.Bounds.X + 12, e.Bounds.Y + 10), sel ? Blue : Grey);
+                    TextRenderer.DrawText(e.Graphics, sel ? "▾" : "▸", f, new Point(e.Bounds.Right - 24, e.Bounds.Y + 10), Blue);
+                }
+                using (var p = new Pen(Line)) e.Graphics.DrawLine(p, e.Bounds.X, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            };
+            nav.SelectedIndexChanged += (s, e) => Render();
+            Controls.Add(body);
+            Controls.Add(new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Line });
+            Controls.Add(nav);
+
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Open Nova Connect", null, (s, e) => Open());
+            menu.Items.Add("Switch network now", null, (s, e) => Engine.SwitchNow());
+            menu.Items.Add("Pause or resume", null, (s, e) => Engine.TogglePause());
+            menu.Items.Add("Exit", null, (s, e) => { quitting = true; tray.Visible = false; Context.ExitThread(); });
+            tray.ContextMenuStrip = menu;
+            tray.Icon = icons[Level.Paused];
+            tray.Text = "Nova Connect";
+            tray.Visible = true;
+            tray.DoubleClick += (s, e) => Open();
+            tray.BalloonTipClicked += (s, e) => { Open(); nav.SelectedIndex = 7; };
+
+            FormClosing += (s, e) => { if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+            timer.Tick += (s, e) => Tick();
+            timer.Start();
+            var handle = Handle;   // needed so that connector questions can be asked from the background
+            Connector.Ask = AskUser;
+            if (!Cfg.On("setUp", false)) { Autostart = true; Cfg.Set("setUp", true); toTray = false; }
+            Engine.Start();
+            nav.SelectedIndex = 0;
+            if (!toTray) Open();
+        }
+
+        void Open() { Show(); WindowState = FormWindowState.Normal; Activate(); Render(); }
+
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        static bool Autostart
+        {
+            get { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("NovaConnect") != null; }
+            set
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value) k.SetValue("NovaConnect", "\"" + Application.ExecutablePath + "\" --tray");
+                    else k.DeleteValue("NovaConnect", false);
+                }
+            }
+        }
+
+        void Tick()
+        {
+            var l = Engine.State;
+            tray.Icon = icons[l];
+            var tip = Engine.Title + (Engine.Network.Length > 0 ? ": " + Engine.Network : "") + " · " + Engine.Ms(Engine.Internet);
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+            if (Updater.Ready != null && notified != Cfg.Num("updBuild", 0))
+            {
+                notified = Cfg.Num("updBuild", 0);
+                tray.ShowBalloonTip(8000, "Nova Connect build " + notified + " is ready", "Click to install", ToolTipIcon.Info);
+            }
+            if (!Visible) return;
+            foreach (var a in live) a();
+            ticks++;
+        }
+
+        bool? AskUser(string tool)
+        {
+            bool? answer = null;
+            using (var done = new ManualResetEvent(false))
+            {
+                Form f = null;
+                BeginInvoke((Action)(() =>
+                {
+                    f = new Form { Text = "Nova Connect · Claude asks", ClientSize = new Size(400, 130), StartPosition = FormStartPosition.CenterScreen, TopMost = true, FormBorderStyle = FormBorderStyle.FixedDialog, Font = Font, MinimizeBox = false, MaximizeBox = false };
+                    f.Controls.Add(new Label { Text = "Claude asks to run: " + tool + "\nAllow this request?", Location = new Point(16, 16), AutoSize = true });
+                    var yes = new Button { Text = "Allow", Location = new Point(190, 80), Size = new Size(90, 32) };
+                    var no = new Button { Text = "Deny", Location = new Point(292, 80), Size = new Size(90, 32) };
+                    yes.Click += (s, e) => { answer = true; f.Close(); };
+                    no.Click += (s, e) => { answer = false; f.Close(); };
+                    f.Controls.Add(yes);
+                    f.Controls.Add(no);
+                    f.FormClosed += (s, e) => done.Set();
+                    f.Show();
+                    f.ActiveControl = no;
+                }));
+                if (!done.WaitOne(TimeSpan.FromMinutes(15))) { BeginInvoke((Action)(() => { if (f != null) f.Close(); })); done.WaitOne(5000); }
+            }
+            return answer;
+        }
+
+        // ------------------------------------------------------------ building blocks
+        void Add(Control c) { body.Controls.Add(c); }
+
+        Label Text_(string s, float size, bool bold, Color color)
+        {
+            var l = new Label { Text = s, AutoSize = true, MaximumSize = new Size(600, 0), Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular), ForeColor = color, Margin = new Padding(0, 4, 0, 4) };
+            Add(l);
+            return l;
+        }
+
+        void Head(string s)
+        {
+            Text_(s.ToUpperInvariant(), 15, true, Grey);
+            Add(new Panel { Size = new Size(600, 1), BackColor = Line, Margin = new Padding(0, 2, 0, 10) });
+        }
+
+        void Watch(string label, Func<string> value)
+        {
+            var row = new Panel { Size = new Size(600, 30), Margin = new Padding(0) };
+            row.Controls.Add(new Label { Text = label, Location = new Point(0, 6), AutoSize = true });
+            var v = new Label { Location = new Point(220, 6), AutoSize = false, Size = new Size(380, 22), TextAlign = ContentAlignment.TopRight, Font = new Font(Font, FontStyle.Bold), Text = value() };
+            row.Controls.Add(v);
+            row.Controls.Add(new Panel { Location = new Point(0, 29), Size = new Size(600, 1), BackColor = Line });
+            Add(row);
+            live.Add(() => v.Text = value());
+        }
+
+        Button Button_(string text, Action click, bool filled = false)
+        {
+            var b = new Button { Text = text, Size = new Size(260, 36), FlatStyle = FlatStyle.Flat, BackColor = filled ? Blue : Color.White, ForeColor = filled ? Color.White : Blue, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 8, 0, 0) };
+            b.FlatAppearance.BorderColor = Blue;
+            b.Click += (s, e) => click();
+            Add(b);
+            return b;
+        }
+
+        void Check(string text, bool value, Action<bool> set)
+        {
+            var c = new CheckBox { Text = text, Checked = value, AutoSize = true, Margin = new Padding(0, 8, 0, 0) };
+            c.CheckedChanged += (s, e) => set(c.Checked);
+            Add(c);
+        }
+
+        void Choose(string label, string key, int def, int[] values, string[] names)
+        {
+            Text_(label, 10, false, Grey);
+            var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
+            box.Items.AddRange(names);
+            box.SelectedIndex = Math.Max(0, Array.IndexOf(values, Cfg.Num(key, def)));
+            box.SelectedIndexChanged += (s, e) => Cfg.Set(key, values[box.SelectedIndex]);
+            Add(box);
+        }
+
+        void Background_(Button b, Func<string> work)
+        {
+            b.Enabled = false;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var s = work();
+                BeginInvoke((Action)(() => { MessageBox.Show(this, s, "Nova Connect"); Render(); }));
+            });
+        }
+
+        static void Start(string target) { try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { } }
+
+        void Render()
+        {
+            live.Clear();
+            body.SuspendLayout();
+            foreach (var c in body.Controls.Cast<Control>().ToList()) c.Dispose();
+            body.Controls.Clear();
+            int i = Math.Max(0, nav.SelectedIndex);
+            Head((i + 1).ToString("00") + "   " + Pages[i]);
+            switch (i)
+            {
+                case 0:
+                    var title = Text_("", 22, true, Grey);
+                    var name = Text_("", 12, false, Grey);
+                    Action paint = () => { title.Text = "●  " + Engine.Title.ToUpperInvariant(); title.ForeColor = ColorOf(Engine.State); name.Text = Engine.Network; };
+                    paint();
+                    live.Add(paint);
+                    Watch("Router answer", () => Engine.Ms(Engine.Ping));
+                    Watch("Internet answer", () => Engine.Ms(Engine.Internet));
+                    Watch("Signal", () => Engine.Signal < 0 ? "-" : Engine.Signal + " %");
+                    Watch("Traffic now", () => Engine.Rate / 1024 + " KB/s");
+                    Watch("Last switch", () => Cfg.Str("lastSwitch", "none yet"));
+                    Watch("Wi-Fi message", () => Wlan.LastError);
+                    Button test = null;
+                    test = Button_("Test now", () => Background_(test, Speed.Test), true);
+                    Button_("Switch now", Engine.SwitchNow);
+                    Button_(Engine.Paused ? "Resume monitoring" : "Pause monitoring", () => { Engine.TogglePause(); Render(); });
+                    break;
+                case 1:
+                    Text_("Click a network to change its use: Normal, 1st choice, or Never.", 10, false, Grey);
+                    var order = Cfg.List("order");
+                    var never = Cfg.List("never");
+                    foreach (var n in Wlan.Saved().OrderBy(x => order.Contains(x.Profile) ? order.IndexOf(x.Profile) : 99).ThenByDescending(x => x.Signal))
+                    {
+                        var p = n.Profile;
+                        var use = never.Contains(p) ? "Never" : order.Contains(p) ? "Choice " + (order.IndexOf(p) + 1) : "Normal";
+                        var where = p == Engine.Network ? "in use" : n.Visible ? "signal " + n.Signal + " %" : "out of range";
+                        var b = Button_(p + "   ·   " + where + "   ·   " + use, () =>
+                        {
+                            if (never.Contains(p)) never.Remove(p);
+                            else if (order.Contains(p)) { order.Remove(p); never.Add(p); }
+                            else order.Insert(0, p);
+                            Cfg.Set("order", string.Join("\n", order));
+                            Cfg.Set("never", string.Join("\n", never));
+                            Render();
+                        });
+                        b.Width = 600;
+                        b.TextAlign = ContentAlignment.MiddleLeft;
+                        b.Margin = new Padding(0, 4, 0, 0);
+                    }
+                    Button_("Scan again", () => { Wlan.Scan(); var t = new System.Windows.Forms.Timer { Interval = 3000 }; t.Tick += (s, e) => { t.Dispose(); Render(); }; t.Start(); });
+                    if (Wlan.LastError.Length > 0) { Text_(Wlan.LastError, 10, true, ColorOf(Level.Down)); Button_("Open Location settings", () => Start("ms-settings:privacy-location")); }
+                    break;
+                case 2:
+                    Choose("Check the router every", "checkMs", 500, new[] { 500, 1000, 2000 }, new[] { "0.5 s", "1 s", "2 s" });
+                    Choose("Switch after", "misses", 2, new[] { 2, 3, 5 }, new[] { "2 missed checks", "3 missed checks", "5 missed checks" });
+                    Choose("Hold before leaving a weak network", "holdS", 60, new[] { 30, 60, 180 }, new[] { "30 s", "60 s", "3 min" });
+                    Check("Move when the signal is weak", Cfg.On("weakSwitch", true), v => Cfg.Set("weakSwitch", v));
+                    break;
+                case 3:
+                    Watch("Download", () => Cfg.Str("down", "-") + " Mbps");
+                    Watch("Upload", () => Cfg.Str("up", "-") + " Mbps");
+                    Watch("Tested", () => Cfg.Str("speedAt", "never"));
+                    Watch("Internet delay", () => Engine.Ms(Engine.Internet));
+                    Watch("Lost checks", () => Engine.Lost + " of " + Engine.Checks);
+                    Watch("Public IP address", () => Cfg.Str("locIp", "-"));
+                    Watch("Country", () => Cfg.Str("locCountry", "-"));
+                    Watch("City (approximate)", () => Cfg.Str("locCity", "-"));
+                    Watch("Provider", () => Cfg.Str("locIsp", "-"));
+                    Watch("Seen through VPN", () => Engine.VpnOn() ? "Yes" : "No");
+                    Button run = null;
+                    run = Button_("Run speed test", () => Background_(run, Speed.Test), true);
+                    Choose("Automatic test when idle", "speedHours", 6, new[] { 0, 6, 24 }, new[] { "Off", "Every 6 h", "Once a day" });
+                    Check("Record a change of country", Cfg.On("warnPlace", true), v => Cfg.Set("warnPlace", v));
+                    break;
+                case 4:
+                    Check("Start with Windows, hidden next to the clock", Autostart, v => Autostart = v);
+                    Text_("The lamp next to the clock: green connected, amber weak or switching, red no internet, grey paused. If it is hidden, drag it from the ^ list onto the taskbar.", 10, false, Grey);
+                    Text_("Windows 11 needs Location on, and 'Let desktop apps access your location', to list Wi-Fi networks.", 10, false, Grey);
+                    Button_("Open Location settings", () => Start("ms-settings:privacy-location"));
+                    break;
+                case 5:
+                    Button_("Save full report (text)", () => SaveReport(), true);
+                    Button_("Open the history folder (CSV for Excel)", () => Start(App.Home));
+                    var list = new ListBox { Size = new Size(600, 260), Margin = new Padding(0, 10, 0, 0), HorizontalScrollbar = true };
+                    foreach (var s in Enumerable.Reverse(Logs.Tail(Logs.Events, 100))) list.Items.Add(s.Replace(",", "  "));
+                    Add(list);
+                    break;
+                case 6:
+                    Text_("Claude writes a request into your private GitHub repository. You click Allow or Deny. No answer means No. It switches off after 24 hours. It cannot change settings or switch networks; names and addresses are hidden.", 10, false, Grey);
+                    Text_("Repository (private)", 10, true, Blue);
+                    var repo = new TextBox { Width = 400, Text = Connector.Repo };
+                    Add(repo);
+                    Text_("GitHub key (Contents: read and write)", 10, true, Blue);
+                    var key = new TextBox { Width = 400, UseSystemPasswordChar = true, Text = Connector.Token };
+                    Add(key);
+                    Button save = null;
+                    save = Button_("Save and check", () => { Cfg.Set("tcRepo", repo.Text.Trim()); Connector.Token = key.Text; Background_(save, Connector.Check); });
+                    Button_(Connector.On ? "Switch connector off" : "Switch connector on for 24 hours", () =>
+                    {
+                        if (!Connector.On && Connector.Token.Length < 10) { MessageBox.Show(this, "Paste the GitHub key and save first", "Nova Connect"); return; }
+                        Connector.SetOn(!Connector.On);
+                        Render();
+                    }, true);
+                    Watch("Status", () => Connector.On ? Cfg.Str("tcStatus", "On") : "Off");
+                    break;
+                case 7:
+                    Watch("This build", () => App.Build.ToString());
+                    Watch("Status", () => Updater.Status);
+                    Text_("Checked once a day. Each download is verified (signed checksum, SHA-256) before it can be installed.", 10, false, Grey);
+                    if (Updater.Ready != null) Button_("Install build " + Cfg.Num("updBuild", 0), () => { if (Updater.Install()) { quitting = true; tray.Visible = false; Context.ExitThread(); } }, true);
+                    Button check = null;
+                    check = Button_("Check now", () => Background_(check, Updater.Check));
+                    Text_("Designed by A.HAMROUNI", 9, false, Grey);
+                    break;
+            }
+            body.ResumeLayout();
+        }
+
+        void SaveReport()
+        {
+            using (var d = new SaveFileDialog { FileName = "NovaConnect-report-" + DateTime.Now.ToString("yyyy-MM-dd-HHmm") + ".txt", Filter = "Text file|*.txt" })
+                if (d.ShowDialog(this) == DialogResult.OK)
+                {
+                    File.WriteAllText(d.FileName, Logs.Report(false), System.Text.Encoding.UTF8);
+                    try { Process.Start("explorer.exe", "/select,\"" + d.FileName + "\""); } catch { }
+                }
+        }
+    }
+}

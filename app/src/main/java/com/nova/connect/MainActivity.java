@@ -1,0 +1,568 @@
+package com.nova.connect;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.NotificationManager;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.location.LocationManager;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+
+/** All screens. Square, white and grey, with numbered sections and small arrows; usable with a TV remote. */
+@SuppressWarnings("deprecation")
+public class MainActivity extends Activity {
+    private static final int GREY = 0xFF58595B, SOFT = 0xFF666666, LINE = 0xFFD1D3D4, BLUE = 0xFF33647E, WHITE = 0xFFFFFFFF;
+    private String page = "home";
+    private int open = 3;
+    private LinearLayout body;
+    private ScrollView scroll;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ArrayList<Runnable> live = new ArrayList<>();
+    private final Runnable tick = new Runnable() {
+        public void run() {
+            for (Runnable r : live) r.run();
+            ui.postDelayed(this, 1000);
+        }
+    };
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        if (b != null) { page = b.getString("page", "home"); open = b.getInt("open", 3); }
+        route(getIntent());
+        MonitorService.start(this);
+        if (!P.on(this, "asked", false)) { P.set(this, "asked", true); page = "permissions"; }
+        render();
+    }
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); route(i); render(); }
+    private void route(Intent i) { if (i != null && i.getStringExtra("page") != null) page = i.getStringExtra("page"); }
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("page", page); b.putInt("open", open); }
+    @Override protected void onResume() { super.onResume(); render(); ui.post(tick); Updater.maybe(this); }
+    @Override protected void onPause() { super.onPause(); ui.removeCallbacks(tick); }
+    @Override public void onBackPressed() {
+        if (page.equals("home")) super.onBackPressed();
+        else go(page.equals("settings") ? "home" : "settings");
+    }
+    @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {
+        if (Net.wifiConnected(this)) Logs.remember(this, Net.clean(Net.info(this).getSSID()));
+        render();
+    }
+
+    // ------------------------------------------------------------ building blocks
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+
+    private TextView text(String s, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return t;
+    }
+
+    private View line() {
+        View v = new View(this);
+        v.setBackgroundColor(LINE);
+        v.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(1)));
+        return v;
+    }
+
+    private StateListDrawable focusable(int normal, int focused, int stroke) {
+        GradientDrawable f = new GradientDrawable();
+        f.setColor(focused);
+        f.setStroke(dp(3), BLUE);
+        GradientDrawable n = new GradientDrawable();
+        n.setColor(normal);
+        if (stroke != 0) n.setStroke(dp(1), stroke);
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_focused}, f);
+        s.addState(new int[]{android.R.attr.state_pressed}, f);
+        s.addState(new int[]{}, n);
+        return s;
+    }
+
+    private TextView button(String label, boolean filled, Runnable click) {
+        TextView t = text(label, 16, filled ? WHITE : BLUE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(dp(48));
+        t.setPadding(dp(10), dp(8), dp(10), dp(8));
+        StateListDrawable d = focusable(filled ? BLUE : WHITE, filled ? 0xFF040D12 : 0xFFE6EDF1, BLUE);
+        t.setBackground(d);
+        t.setFocusable(true);
+        t.setClickable(true);
+        t.setOnClickListener(v -> click.run());
+        return t;
+    }
+
+    private void add(View v) { body.addView(v); }
+    private void gap(int h) { View v = new View(this); body.addView(v, new LinearLayout.LayoutParams(-1, dp(h))); }
+    private void wide(View v, int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = dp(top);
+        body.addView(v, p);
+    }
+
+    /** label on the left, value on the right; clickable when click is given. */
+    private TextView row(String label, String value, String sub, Runnable click) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(48));
+        r.setPadding(dp(2), dp(6), dp(2), dp(6));
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.addView(text(label, 15, GREY, sub != null));
+        if (sub != null) left.addView(text(sub, 12, SOFT, false));
+        r.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView v = text(value, 15, click != null ? BLUE : GREY, true);
+        v.setGravity(Gravity.RIGHT);
+        v.setMaxWidth(dp(210));
+        v.setPadding(dp(10), 0, 0, 0);
+        r.addView(v);
+        if (click != null) {
+            r.addView(text("  ›", 18, BLUE, true));
+            r.setBackground(focusable(WHITE, 0xFFE6EDF1, 0));
+            r.setFocusable(true);
+            r.setClickable(true);
+            r.setOnClickListener(x -> click.run());
+        }
+        add(r);
+        add(line());
+        return v;
+    }
+
+    private interface Value { String get(); }
+    private void watch(String label, Value v) {
+        TextView t = row(label, v.get(), null, null);
+        live.add(() -> t.setText(v.get()));
+    }
+
+    private void head(String num, String title) {
+        add(text(num + "   " + title, 22, GREY, true));
+        gap(8);
+        add(line());
+        gap(4);
+    }
+
+    private void sec(String s) {
+        TextView t = text(s, 13, BLUE, true);
+        t.setPadding(0, dp(18), 0, dp(4));
+        add(t);
+    }
+
+    private void note(String s) {
+        TextView t = text(s, 13, SOFT, false);
+        t.setPadding(0, dp(10), 0, 0);
+        add(t);
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    private void go(String p) { page = p; render(); if (scroll != null) scroll.scrollTo(0, 0); }
+
+    private interface Job { String run(); }
+    private void background(String starting, Job j) {
+        toast(starting);
+        new Thread(() -> {
+            String s = j.run();
+            runOnUiThread(() -> { toast(s); render(); });
+        }).start();
+    }
+
+    private void service(String action) {
+        MonitorService.start(this);
+        startService(new Intent(this, MonitorService.class).setAction(action));
+        ui.postDelayed(this::render, 600);
+    }
+
+    // ------------------------------------------------------------ pages
+    private void render() {
+        live.clear();
+        int y = scroll == null ? 0 : scroll.getScrollY();
+        View focus = getCurrentFocus();
+        int index = focus != null && body != null ? focusIndex(focus) : -1;
+        body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(22), dp(24), dp(22), dp(24));
+        switch (page) {
+            case "settings": settings(); break;
+            case "permissions": permissions(); break;
+            case "networks": networks(); break;
+            case "speed": speed(); break;
+            case "history": history(); break;
+            case "connector": connector(); break;
+            case "update": update(); break;
+            default: home();
+        }
+        TextView sign = text("A.HAMROUNI · 1.0 · build " + Updater.current(this), 11, SOFT, false);
+        sign.setGravity(Gravity.CENTER);
+        wide(sign, 20);
+        scroll = new ScrollView(this);
+        scroll.setBackgroundColor(WHITE);
+        FrameLayout frame = new FrameLayout(this);
+        int w = getResources().getDisplayMetrics().widthPixels;
+        frame.addView(body, new FrameLayout.LayoutParams(Math.min(w, dp(620)), -2, Gravity.CENTER_HORIZONTAL));
+        scroll.addView(frame);
+        setContentView(scroll);
+        scroll.post(() -> scroll.scrollTo(0, y));
+        ArrayList<View> all = new ArrayList<>();
+        collect(body, all);
+        if (!all.isEmpty()) all.get(Math.max(0, Math.min(index, all.size() - 1))).requestFocus();
+    }
+
+    private void collect(ViewGroup g, List<View> out) {
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View v = g.getChildAt(i);
+            if (v.isFocusable()) out.add(v);
+            else if (v instanceof ViewGroup) collect((ViewGroup) v, out);
+        }
+    }
+
+    private int focusIndex(View f) {
+        ArrayList<View> all = new ArrayList<>();
+        collect(body, all);
+        return all.indexOf(f);
+    }
+
+    private void home() {
+        head("01", "NOVA CONNECT");
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, dp(14), 0, dp(14));
+        View dot = new View(this);
+        r.addView(dot, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(dp(18), 0, 0, 0);
+        TextView title = text("", 26, GREY, true);
+        TextView name = text("", 17, GREY, false);
+        t.addView(title);
+        t.addView(name);
+        r.addView(t);
+        add(r);
+        Runnable paint = () -> {
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(Lamp.color(MonitorService.S.level));
+            dot.setBackground(g);
+            title.setText(MonitorService.S.title.toUpperCase(Locale.US));
+            title.setTextColor(Lamp.color(MonitorService.S.level));
+            name.setText(MonitorService.S.network);
+        };
+        paint.run();
+        live.add(paint);
+        watch("Router answer", () -> MonitorService.ms(MonitorService.S.ping));
+        watch("Internet answer", () -> MonitorService.ms(MonitorService.S.net));
+        watch("Signal", () -> MonitorService.S.rssi > -127 ? MonitorService.S.rssi + " dBm" : "-");
+        watch("Traffic now", () -> (MonitorService.S.rate / 1024) + " KB/s");
+        watch("Last switch", () -> MonitorService.S.lastSwitch);
+        watch("VPN", () -> Net.vpnOn(this) ? "On" : "Off");
+        if (!allGood()) wide(button("Some permissions are missing: fix", true, () -> go("permissions")), 14);
+        if (Updater.ready(this) != null) wide(button("Update ready: install", true, () -> go("update")), 10);
+        wide(button("Test now", true, () -> background("Testing", () -> Speed.test(getApplicationContext()))), 14);
+        wide(button("Switch now", false, () -> service("switch")), 10);
+        wide(button(P.on(this, "paused", false) ? "Resume monitoring" : "Pause monitoring", false, () -> service("pause")), 10);
+        wide(button("Settings", false, () -> go("settings")), 10);
+    }
+
+    private boolean section(int n, String title) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(54));
+        r.setBackground(focusable(WHITE, 0xFFE6EDF1, 0));
+        TextView num = text(String.format(Locale.US, "%02d", n), 16, BLUE, true);
+        r.addView(num, new LinearLayout.LayoutParams(dp(34), -2));
+        r.addView(text(title, 16, GREY, true), new LinearLayout.LayoutParams(0, -2, 1));
+        r.addView(text(open == n ? "▾" : "▸", 18, BLUE, true));
+        r.setFocusable(true);
+        r.setClickable(true);
+        r.setOnClickListener(v -> { open = open == n ? 0 : n; render(); });
+        add(r);
+        add(line());
+        return open == n;
+    }
+
+    private void choose(String label, String key, int def, int[] values, String[] names) {
+        int cur = P.num(this, key, def), at = 0;
+        for (int i = 0; i < values.length; i++) if (values[i] == cur) at = i;
+        int next = values[(at + 1) % values.length];
+        row(label, names[at], null, () -> { P.set(this, key, next); render(); });
+    }
+
+    private void toggle(String label, String key, boolean def) {
+        boolean v = P.on(this, key, def);
+        row(label, v ? "On" : "Off", null, () -> {
+            P.set(this, key, !v);
+            if (key.equals("floating")) service("refresh");
+            render();
+        });
+    }
+
+    private void settings() {
+        head("02", "SETTINGS");
+        if (section(1, "Permissions and support")) {
+            row("1.1  All permissions", allGood() ? "All allowed" : "Missing some", null, () -> go("permissions"));
+        }
+        if (section(2, "Networks and priority")) {
+            row("2.1  Saved networks", String.valueOf(Net.saved(this).size()), null, () -> go("networks"));
+        }
+        if (section(3, "Fast switching")) {
+            choose("3.1  Check router every", "checkMs", 500, new int[]{500, 1000, 2000}, new String[]{"0.5 s", "1 s", "2 s"});
+            choose("3.2  Switch after", "misses", 2, new int[]{2, 3, 5}, new String[]{"2 missed checks", "3 missed checks", "5 missed checks"});
+            choose("3.3  Hold before leaving a weak network", "holdS", 60, new int[]{30, 60, 180}, new String[]{"30 s", "60 s", "3 min"});
+            toggle("3.4  Move when signal is weak", "weakSwitch", true);
+        }
+        if (section(4, "Internet speed and location")) {
+            row("4.1  Speed and location", "Open", null, () -> go("speed"));
+            choose("4.2  Automatic test when idle", "speedHours", 6, new int[]{0, 6, 24}, new String[]{"Off", "Every 6 h", "Once a day"});
+            toggle("4.3  Record a change of country", "warnPlace", true);
+        }
+        if (section(5, "Status lamp and start")) {
+            toggle("5.1  Floating lamp on top of apps", "floating", true);
+            toggle("5.2  Start when the device starts", "autostart", true);
+        }
+        if (section(6, "History and share")) {
+            row("6.1  History, errors, reports", "Open", null, () -> go("history"));
+        }
+        if (section(7, "Claude connector")) {
+            row("7.1  Connector", Connector.on(this) ? "On" : "Off", null, () -> go("connector"));
+        }
+        if (section(8, "Updates and about")) {
+            row("8.1  Updates", "Build " + Updater.current(this), null, () -> go("update"));
+        }
+        wide(button("Back", false, () -> go("home")), 14);
+    }
+
+    // ------------------------------------------------------------ permissions
+    private static boolean has(Context c, String p) { return Build.VERSION.SDK_INT < 23 || c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; }
+
+    private static boolean locationOn(Context c) {
+        LocationManager l = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
+        if (l == null) return true;
+        try { return l.isProviderEnabled("gps") || l.isProviderEnabled("network"); } catch (Exception e) { return true; }
+    }
+
+    private static boolean battery(Context c) {
+        return Build.VERSION.SDK_INT < 23 || ((PowerManager) c.getSystemService(Context.POWER_SERVICE)).isIgnoringBatteryOptimizations(c.getPackageName());
+    }
+
+    private static boolean notifications(Context c) {
+        return Build.VERSION.SDK_INT < 24 || ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
+    }
+
+    static String permissionText(Context c) {
+        return "Precise location: " + yes(has(c, Manifest.permission.ACCESS_FINE_LOCATION))
+            + "\nLocation all the time: " + yes(Build.VERSION.SDK_INT < 29 || has(c, "android.permission.ACCESS_BACKGROUND_LOCATION"))
+            + "\nLocation switched on: " + yes(locationOn(c))
+            + "\nStorage for history: " + yes(has(c, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            + "\nNotifications: " + yes(notifications(c))
+            + "\nNo battery limit: " + yes(battery(c))
+            + "\nShow over other apps: " + yes(Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c));
+    }
+
+    private static String yes(boolean b) { return b ? "allowed" : "MISSING"; }
+    private boolean allGood() { return !permissionText(this).contains("MISSING"); }
+
+    private void permRow(String n, String title, String why, boolean ok, Runnable ask) {
+        row(n + "  " + title, ok ? "Allowed" : "Allow", why, ok ? null : () -> {
+            try { ask.run(); }
+            catch (Exception e) { toast("This device has no screen for it. Open Android Settings, Apps, Nova Connect."); appSettings(); }
+        });
+    }
+
+    private void appSettings() {
+        try { startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); }
+        catch (Exception ignored) { }
+    }
+
+    private void request(String... p) {
+        if (Build.VERSION.SDK_INT >= 23) requestPermissions(p, 1);
+    }
+
+    private void permissions() {
+        head("03", "PERMISSIONS");
+        permRow("3.1", "Precise location", "Android needs it to show Wi-Fi names", has(this, Manifest.permission.ACCESS_FINE_LOCATION),
+            () -> request(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION));
+        permRow("3.2", "Location all the time", "Keeps working with the screen off",
+            Build.VERSION.SDK_INT < 29 || has(this, "android.permission.ACCESS_BACKGROUND_LOCATION"),
+            () -> { request("android.permission.ACCESS_BACKGROUND_LOCATION"); if (Build.VERSION.SDK_INT >= 30) appSettings(); });
+        permRow("3.3", "Location switched on", "Android hides networks without it", locationOn(this),
+            () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
+        permRow("3.4", "Storage", "History in Download/NovaConnect", has(this, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            () -> request(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE));
+        permRow("3.5", "Notifications", "The permanent status", notifications(this),
+            () -> { if (Build.VERSION.SDK_INT >= 33) request("android.permission.POST_NOTIFICATIONS"); appSettings(); });
+        permRow("3.6", "No battery limit", "Stops Android putting it to sleep", battery(this),
+            () -> startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))));
+        permRow("3.7", "Show over other apps", "Draws the floating lamp", Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this),
+            () -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+        note("Android asks you to confirm each one once. Tap the lines that say Allow, from top to bottom.");
+        wide(button("Done", true, () -> go("home")), 14);
+    }
+
+    // ------------------------------------------------------------ networks
+    private List<String> list(String key) {
+        ArrayList<String> l = new ArrayList<>();
+        for (String s : P.str(this, key, "").split("\n")) if (!s.isEmpty()) l.add(s);
+        return l;
+    }
+
+    private void networks() {
+        head("02.1", "NETWORKS");
+        note("Tap a network to change its use: Normal, 1st choice, or Never. Newer first choices move to the top.");
+        List<Net.Saved> all = Net.saved(this);
+        List<String> order = list("order"), never = list("never");
+        Collections.sort(all, (a, b) -> {
+            int x = order.indexOf(a.ssid), y = order.indexOf(b.ssid);
+            if (x != y) return (x < 0 ? 99 : x) - (y < 0 ? 99 : y);
+            return b.rssi - a.rssi;
+        });
+        for (Net.Saved s : all) {
+            int p = order.indexOf(s.ssid);
+            String use = never.contains(s.ssid) ? "Never" : p >= 0 ? "Choice " + (p + 1) : "Normal";
+            String sub = s.ssid.equals(MonitorService.S.network) ? "In use" : s.visible ? "In range, " + s.rssi + " dBm" : "Out of range";
+            row(s.ssid, use, sub, () -> {
+                if (never.contains(s.ssid)) never.remove(s.ssid);
+                else if (order.contains(s.ssid)) { order.remove(s.ssid); never.add(s.ssid); }
+                else order.add(0, s.ssid);
+                P.set(this, "order", android.text.TextUtils.join("\n", order));
+                P.set(this, "never", android.text.TextUtils.join("\n", never));
+                render();
+            });
+        }
+        if (all.isEmpty()) note("No saved networks can be read. Check Permissions: precise location and location switched on.");
+        wide(button("Scan again", false, () -> { try { Net.wifi(this).startScan(); } catch (Exception ignored) { } ui.postDelayed(this::render, 3000); }), 14);
+        wide(button("Back", false, () -> go("settings")), 10);
+    }
+
+    // ------------------------------------------------------------ speed
+    private void speed() {
+        head("04", "SPEED AND LOCATION");
+        sec("4.1  INTERNET SPEED");
+        row("Download", P.str(this, "down", "-") + " Mbps", null, null);
+        row("Upload", P.str(this, "up", "-") + " Mbps", null, null);
+        row("Tested", P.str(this, "speedAt", "never"), null, null);
+        watch("Internet delay", () -> MonitorService.ms(MonitorService.S.net));
+        watch("Lost checks", () -> MonitorService.S.lost + " of " + MonitorService.S.checks);
+        wide(button("Run speed test", true, () -> background("Testing, about 15 seconds", () -> Speed.test(getApplicationContext()))), 12);
+        sec("4.2  INTERNET LOCATION");
+        row("Public IP address", P.str(this, "locIp", "-"), null, null);
+        row("Country", P.str(this, "locCountry", "-"), null, null);
+        row("City (approximate)", P.str(this, "locCity", "-"), null, null);
+        row("Provider", P.str(this, "locIsp", "-"), null, null);
+        row("Seen through VPN", Net.vpnOn(this) ? "Yes" : "No", null, null);
+        wide(button("Refresh location", false, () -> background("Checking", () -> {
+            try { Speed.location(getApplicationContext()); return "Location updated"; }
+            catch (Exception e) { return "Failed: " + e.getMessage(); }
+        })), 12);
+        note("The location comes from the IP address. With a VPN on it shows the VPN server.");
+        wide(button("Back", false, () -> go("settings")), 10);
+    }
+
+    // ------------------------------------------------------------ history
+    private void history() {
+        head("06", "HISTORY AND SHARE");
+        row("Kept in", Logs.dir(this).getPath().contains("Download") ? "Download/NovaConnect" : "Inside the app", null, null);
+        wide(button("Share full report (text)", true, () -> share("report")), 12);
+        wide(button("Share events (Excel CSV)", false, () -> share(Logs.EVENTS)), 10);
+        wide(button("Share performance (Excel CSV)", false, () -> share(Logs.MINUTES)), 10);
+        wide(button("Share speed tests (Excel CSV)", false, () -> share(Logs.SPEED)), 10);
+        sec("6.1  LATEST EVENTS");
+        List<String> l = Logs.tail(this, Logs.EVENTS, 60);
+        Collections.reverse(l);
+        for (String s : l) {
+            TextView t = text(s.replace(",", "  "), 12, s.contains(",error,") || s.contains(",drop,") ? 0xFFB00000 : GREY, false);
+            t.setPadding(0, dp(5), 0, dp(5));
+            add(t);
+            add(line());
+        }
+        wide(button("Back", false, () -> go("settings")), 14);
+    }
+
+    private void share(String what) {
+        background("Preparing", () -> {
+            try {
+                Context c = getApplicationContext();
+                String name = what.equals("report") ? "NovaConnect-report.txt" : "NovaConnect-" + what;
+                File out = new File(ShareProvider.dir(c), name);
+                try (OutputStream o = new FileOutputStream(out)) {
+                    if (what.equals("report")) o.write(Logs.report(c, false).getBytes("UTF-8"));
+                    else {
+                        File src = new File(Logs.dir(c), what);
+                        if (!src.exists()) return "Nothing recorded yet";
+                        try (InputStream in = new FileInputStream(src)) { o.write(Updater.read(in)); }
+                    }
+                }
+                Intent i = new Intent(Intent.ACTION_SEND).setType(what.equals("report") ? "text/plain" : "text/csv")
+                    .putExtra(Intent.EXTRA_STREAM, ShareProvider.uri(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                i.setClipData(ClipData.newRawUri(name, ShareProvider.uri(name)));
+                runOnUiThread(() -> startActivity(Intent.createChooser(i, "Share")));
+                return "Ready";
+            } catch (Exception e) {
+                return "Could not share: " + e.getMessage();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ connector
+    private void connector() {
+        head("07", "CLAUDE CONNECTOR");
+        note("Claude writes a request into your private GitHub repository. You tap Allow or Deny. No answer means No. It switches off after 24 hours. It cannot change settings or switch networks; names and addresses are hidden.");
+        for (String k : P.sp(this).getAll().keySet()) {
+            if (!k.startsWith("tcAsk_")) continue;
+            String id = k.substring(6);
+            if (!P.str(this, "tcDec_" + id, "").isEmpty()) continue;
+            sec("CLAUDE ASKS: " + P.str(this, "tcTool_" + id, ""));
+            wide(button("Allow", true, () -> { Connector.decide(this, id, true); render(); }), 6);
+            wide(button("Deny", false, () -> { Connector.decide(this, id, false); render(); }), 6);
+        }
+        sec("7.1  REPOSITORY (private)");
+        EditText repo = field(Connector.repo(this), false);
+        sec("7.2  GITHUB KEY (Contents: read and write)");
+        EditText key = field(P.str(this, "tcToken", ""), true);
+        wide(button("Save and check", false, () -> {
+            P.set(this, "tcRepo", repo.getText().toString().trim());
+            P.set(this, "tcToken", key.getText().toString().trim());
+            background("Checking", () -> Connector.check(getApplicationContext()));
+        }), 10);
+        boolean on = Connector.on(this);
+        wide(button(on ? "Switch connector off" : "Switch connector on for 24 hours", true, () -> {
+            if (!on && P.str(this, "tcToken", "").length() < 10) { toast("Paste the GitHub key and save first"); return; }
+            Connector.setOn(this, !on);
+            render();
+        }), 14);
+        row("Status", on ? P.str(this, "tcStatus", "On") : "Off", null, null);
+        wide(button("Back", false, () -> go("settings")), 14);
+    }
+
+    private EditText field(String value, boolean secret) {
+        EditText e = new EditText(this);
+        e.setText(value);
+        e.setTextSize(15);
+        e.setSingleLine(true);
+        e.setTextColor(GREY);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        add(e);
+        return e;
+    }
+
+    // ------------------------------------------------------------ update
+    private void update() {
+        head("08", "UPDATES");
+        row("This build", String.valueOf(Updater.current(this)), null, null);
+        row("Status", P.str(this, "updStatus", "Not checked yet"), null, null);
+        note("Checked once a day. Each download is verified (signed checksum, SHA-256) before it can be installed.");
+        if (Updater.ready(this) != null) wide(button("Install build " + P.num(this, "updBuild", 0), true, () -> toast(Updater.install(this))), 14);
+        wide(button("Check now", false, () -> background("Checking GitHub", () -> Updater.check(getApplicationContext()))), 10);
+        wide(button("Back", false, () -> go("settings")), 10);
+    }
+}

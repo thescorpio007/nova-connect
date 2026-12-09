@@ -1,2 +1,23 @@
-# nova-connect
-Nova Wifi Connect
+# Nova Connect
+
+Watches the saved Wi-Fi networks of an Android device (TV box, phone, tablet) or a Windows PC (32 and 64 bit) and moves
+to the best one when the current one fails. Independent app: it does not talk to Nova IPTV or any other app.
+
+## Install
+Open the latest release in **Chrome**: https://github.com/thescorpio007/nova-connect/releases/latest
+
+* Android 5 and later: the `.apk`. Then open the app and allow each line in Permissions.
+* Windows 10 and 11: the `-setup.exe`. Windows 11 needs Location on and "Let desktop apps access your location".
+
+The app only uses networks already saved on the device. It never reads or stores Wi-Fi passwords.
+
+## History
+Android: `Download/NovaConnect`. Windows: `Documents\NovaConnect`. Plain CSV and text files; the app never deletes them.
+
+## Claude connector
+Off by default, switches off after 24 hours, every request needs Allow. Private repository only.
+Requests: `connect/android/requests/<id>.json` or `connect/windows/requests/<id>.json`, content
+`{"tool":"status","args":{}}`. Answers appear in the matching `responses/<id>.md`.
+Tools: status, errors, history, performance, report, self_test, speed_test.
+
+Designed by A.HAMROUNI

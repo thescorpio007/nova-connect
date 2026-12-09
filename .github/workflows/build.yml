@@ -1,0 +1,129 @@
+name: Build Nova Connect
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      NOVA_BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.NOVA_CONNECT_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::Secret NOVA_CONNECT_KEY is missing: building with a test key, nothing will be released"
+          elif openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in keystore/nova-connect.jks.enc -out keystore/nova-connect.jks -pass env:KEY; then
+            printf 'password=%s\n' "$KEY" > keystore/signing.properties
+          else
+            echo "::error::Secret NOVA_CONNECT_KEY is wrong: the signing key cannot be opened"; exit 1
+          fi
+      - name: Build APK
+        run: |
+          set -o pipefail
+          gradle --no-daemon :app:assembleRelease 2>&1 | tee build.log || {
+            grep -E "^e: |error:|\.java:[0-9]+|What went wrong" -A2 build.log | head -20 | while read -r l; do echo "::error::$l"; done
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: app/build/outputs/apk/release/*.apk }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '8.0.x' }
+      - name: Build app and installer
+        shell: pwsh
+        run: |
+          $n = ${{ github.run_number }}
+          $label = "{0:D2}" -f $n
+          (Get-Content windows/AssemblyInfo.cs) -replace '1\.0\.1\.0', "1.0.$n.0" | Set-Content windows/AssemblyInfo.cs
+          dotnet build windows/NovaConnect.csproj -c Release | Tee-Object build.log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path build.log -Pattern 'error' | Select-Object -First 15 | ForEach-Object { Write-Host "::error::$($_.Line)" }
+            exit 1
+          }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DBuild=$n" "/DLabel=$label" windows/setup.iss
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Installer build failed"; exit 1 }
+      - name: Short test (the app starts and stays running)
+        shell: pwsh
+        run: |
+          $p = Start-Process windows/bin/Release/net48/NovaConnect.exe -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { Write-Host "::error::Windows app closed on start, code $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: out/*.exe }
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Sign checksums and create the release
+        env:
+          KEY: ${{ secrets.NOVA_CONNECT_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the repository secret NOVA_CONNECT_KEY, then run the build again"; exit 1; fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in keystore/nova-connect.jks.enc -out /tmp/k.jks -pass env:KEY
+          keytool -importkeystore -srckeystore /tmp/k.jks -srcstorepass "$KEY" -destkeystore /tmp/k.p12 -deststoretype PKCS12 -deststorepass "$KEY" -noprompt
+          openssl pkcs12 -in /tmp/k.p12 -passin env:KEY -nodes -nocerts -out /tmp/k.pem
+          cd files
+          sha256sum *.apk *.exe > SHA256SUMS.txt
+          openssl dgst -sha256 -sign /tmp/k.pem -out SHA256SUMS.sig SHA256SUMS.txt
+          openssl dgst -sha256 -verify ../keystore/update-public.pem -signature SHA256SUMS.sig SHA256SUMS.txt
+          rm /tmp/k.jks /tmp/k.p12 /tmp/k.pem
+          n=$(printf '%02d' ${{ github.run_number }})
+          gh release create "build-$n" *.apk *.exe SHA256SUMS.txt SHA256SUMS.sig --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Nova Connect build $n" --notes "Android APK and Windows installer. Designed by A.HAMROUNI" --prerelease
+
+  smoke:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: apk, path: files }
+      - name: Allow the emulator to use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Short test (install and open)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          script: |
+            adb install -g files/*.apk
+            adb shell am start -W -n com.nova.connect/.MainActivity
+            sleep 25
+            adb shell pidof com.nova.connect || (adb logcat -d -s AndroidRuntime:E | tail -12 | while read -r l; do echo "::error::$l"; done; exit 1)
+            if adb logcat -d -s AndroidRuntime:E | grep -q com.nova.connect; then adb logcat -d -s AndroidRuntime:E | tail -12 | while read -r l; do echo "::error::$l"; done; exit 1; fi
+
+  publish:
+    needs: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mark the release as final
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "build-$(printf '%02d' ${{ github.run_number }})" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
