@@ -69,7 +69,7 @@ namespace NovaConnect
     /// <summary>History as plain files in Documents\NovaConnect. The app never deletes it.</summary>
     static class Logs
     {
-        public const string Events = "events.csv", Minutes = "minutes.csv", Speed = "speed.csv", Details = "failures.txt", Crashes = "crashes.txt";
+        public const string Events = "events.csv", Minutes = "minutes.csv", Speed = "speed-tests.csv", Details = "failures.txt", Crashes = "crashes.txt";
         static readonly object Gate = new object();
         public static string Now { get { return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"); } }
 
@@ -153,6 +153,7 @@ namespace NovaConnect
             int i = 1;
             foreach (var n in Cfg.List("seenNames").OrderByDescending(x => x.Length)) if (n.Length > 1) s = s.Replace(n, "Network-" + (i++));
             foreach (var k in new[] { "locCity", "locIsp", "locCountry" }) { var v = Cfg.Str(k); if (v.Length > 2) s = s.Replace(v, "[hidden]"); }
+            s = Regex.Replace(s, @"\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b", "xx:xx:xx:xx:xx:xx");
             return Regex.Replace(s, @"\b\d{1,3}(\.\d{1,3}){3}\b", "x.x.x.x");
         }
 
@@ -170,7 +171,7 @@ namespace NovaConnect
     /// <summary>Saves and restores the settings (never the GitHub key).</summary>
     static class Backup
     {
-        static readonly string[] Keys = { "checkMs", "misses", "holdS", "weakSwitch", "prepare", "speedHours", "dataMb", "warnPlace", "showPlace", "sound", "order", "never", "tcRepo" };
+        static readonly string[] Keys = { "checkMs", "misses", "holdS", "weakSwitch", "prepare", "speedHours", "dataMb", "warnPlace", "showPlace", "mode", "unit", "sound", "order", "never", "tcRepo" };
         static string FilePath { get { return Path.Combine(App.Home, "settings-backup.json"); } }
 
         public static string Save()

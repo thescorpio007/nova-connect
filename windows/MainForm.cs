@@ -164,10 +164,30 @@ namespace NovaConnect
                 tray.ShowBalloonTip(8000, "Internet location changed", Speed.Warning, ToolTipIcon.Warning);
                 Speed.Warning = null;
             }
+            if (Engine.OpenAsk != null)
+            {
+                var net = Engine.OpenAsk;
+                Engine.OpenAsk = null;
+                AskStay(net);
+            }
             if (!Visible) return;
             if (nav.SelectedIndex == 0 && homeNetwork != Engine.Network) Render();
             foreach (var a in live) a();
             ticks++;
+        }
+
+        void AskStay(string network)
+        {
+            var f = new Form { Text = "Nova Connect · Open Wi-Fi", ClientSize = new Size(460, 140), StartPosition = FormStartPosition.CenterScreen, TopMost = true, FormBorderStyle = FormBorderStyle.FixedDialog, Font = Font, MinimizeBox = false, MaximizeBox = false };
+            f.Controls.Add(new Label { Text = "Nova left " + network + " because it has no password.\nStay on it only if you chose it yourself.", Location = new Point(16, 16), AutoSize = true });
+            var stay = new Button { Text = "Stay on it", Location = new Point(228, 92), Size = new Size(110, 32) };
+            var off = new Button { Text = "Keep off", Location = new Point(344, 92), Size = new Size(100, 32) };
+            stay.Click += (s, e) => { Engine.Stay(network); f.Close(); };
+            off.Click += (s, e) => f.Close();
+            f.Controls.Add(stay);
+            f.Controls.Add(off);
+            f.Show();
+            f.ActiveControl = off;
         }
 
         int? AskUser(string tool, int more)
@@ -242,13 +262,21 @@ namespace NovaConnect
             Add(c);
         }
 
-        void Choose(string label, string key, int def, int[] values, string[] names)
+        Button Small(string text, int width, Action click)
+        {
+            var b = new Button { Text = text, Size = new Size(width, 30), FlatStyle = FlatStyle.Flat, ForeColor = Blue, Margin = new Padding(4, 2, 0, 2) };
+            b.FlatAppearance.BorderColor = Blue;
+            b.Click += (s, e) => BeginInvoke(click);
+            return b;
+        }
+
+        void Choose(string label, string key, int def, int[] values, string[] names, bool redraw = false)
         {
             Text_(label, 10, false, Grey);
             var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
             box.Items.AddRange(names);
             box.SelectedIndex = Math.Max(0, Array.IndexOf(values, Cfg.Num(key, def)));
-            box.SelectedIndexChanged += (s, e) => Cfg.Set(key, values[box.SelectedIndex]);
+            box.SelectedIndexChanged += (s, e) => { Cfg.Set(key, values[box.SelectedIndex]); if (redraw) BeginInvoke((Action)Render); };
             Add(box);
         }
 
@@ -277,15 +305,17 @@ namespace NovaConnect
                 case 0:
                     homeNetwork = Engine.Network;
                     var title = Text_("", 22, true, Grey);
-                    var name = Text_("", 12, false, Grey);
-                    Action paint = () => { title.Text = "●  " + Engine.Title.ToUpperInvariant(); title.ForeColor = ColorOf(Engine.State); name.Text = Engine.Network; };
+                    var name = Text_("", 18, true, Color.FromArgb(0x04, 0x0D, 0x12));
+                    var mac = Text_("", 10, false, Grey);
+                    Action paint = () => { title.Text = "●  " + Engine.Title.ToUpperInvariant(); title.ForeColor = ColorOf(Engine.State); name.Text = Engine.Network; mac.Text = Engine.Mac.Length > 0 ? "Router MAC  " + Engine.Mac : ""; };
                     paint();
                     live.Add(paint);
                     Watch("Router answer", () => Engine.Ms(Engine.Ping));
                     Watch("Internet answer", () => Engine.Ms(Engine.Internet));
                     Watch("Signal", () => Engine.Signal < 0 ? "-" : Engine.Signal + " %");
-                    Watch("Traffic now", () => Engine.Rate / 1024 + " KB/s");
-                    Watch("Download / upload", () => Cfg.Str("down", "-") + " / " + Cfg.Str("up", "-") + " Mbps");
+                    Watch("Traffic now", () => Units.Traffic(Engine.Rate));
+                    Watch("Download", () => Units.Stored(Cfg.Str("down", "-")));
+                    Watch("Upload", () => Units.Stored(Cfg.Str("up", "-")));
                     Watch("Internet location", () => Cfg.Str("locCountry", "-") + (Cfg.On("showPlace", true) ? ", " + Cfg.Str("locCity", "-") : ""));
                     Watch("Last switch", () => Cfg.Str("lastSwitch", "none yet"));
                     Watch("VPN", () => Engine.VpnOn() ? "On" : "Off");
@@ -294,38 +324,57 @@ namespace NovaConnect
                     test = Button_("Test now", () => Background_(test, Speed.Test), true);
                     Button_("Switch now", Engine.SwitchNow);
                     Button_(Engine.Paused ? "Resume monitoring" : "Pause monitoring", () => { Engine.TogglePause(); Render(); });
-                    Text_("SAVED NETWORKS, BEST FIRST", 10, true, Blue);
-                    var mine = Cfg.List("order");
+                    Text_("SAVED NETWORKS, " + (Rank.MyOrder ? "IN MY ORDER" : "BEST PERFORMANCE FIRST"), 10, true, Blue);
                     var skip = Cfg.List("never");
                     int rank = 1;
-                    foreach (var n in Wlan.Saved().OrderBy(x => mine.Contains(x.Profile) ? mine.IndexOf(x.Profile) : 99).ThenByDescending(x => x.Signal).Take(5))
+                    foreach (var n in Rank.Sort(Wlan.Saved()))
                     {
-                        var state = n.Profile == Engine.Network ? "In use" : skip.Contains(n.Profile) ? "Never" : !n.Visible ? "Out of range" : n.Signal < 45 ? "Weak" : "Ready";
+                        var state = n.Profile == Engine.Network ? "In use" : n.Open ? "Open: not used" : skip.Contains(n.Profile) ? "Never" : !n.Visible ? "Out of range" : n.Signal < 45 ? "Weak" : "Ready";
                         Text_("●  " + rank++ + "  " + n.Profile + "   ·   " + state, 10, false,
                             state == "In use" ? ColorOf(Engine.State) : state == "Ready" ? ColorOf(Level.Ok) : state == "Weak" ? ColorOf(Level.Weak) : ColorOf(Level.Paused));
                     }
                     break;
                 case 1:
-                    Text_("Click a network to change its use: Normal, 1st choice, or Never.", 10, false, Grey);
                     var order = Cfg.List("order");
                     var never = Cfg.List("never");
-                    foreach (var n in Wlan.Saved().OrderBy(x => order.Contains(x.Profile) ? order.IndexOf(x.Profile) : 99).ThenByDescending(x => x.Signal))
+                    Choose("Choose the network by", "mode", 0, new[] { 0, 1 }, new[] { "Best performance", "My order" }, true);
+                    var sorted = Rank.Sort(Wlan.Saved());
+                    if (Rank.MyOrder && sorted.Count > 0)
+                    {
+                        bool added = order.RemoveAll(x => !sorted.Any(n => n.Profile == x)) > 0;
+                        foreach (var n in sorted) if (!n.Open && !order.Contains(n.Profile)) { order.Add(n.Profile); added = true; }
+                        if (added) Cfg.Set("order", string.Join("\n", order));
+                    }
+                    Text_(Rank.MyOrder ? "Use the arrows to set your order. Nova returns to a higher one after it has been in range for a minute."
+                        : "Nova picks by signal and what it measured on each network before.", 10, false, Grey);
+                    int num = 1;
+                    foreach (var n in sorted)
                     {
                         var p = n.Profile;
-                        var use = never.Contains(p) ? "Never" : order.Contains(p) ? "Choice " + (order.IndexOf(p) + 1) : "Normal";
                         var where = p == Engine.Network ? "in use" : n.Visible ? "signal " + n.Signal + " %" : "out of range";
-                        var b = Button_(p + "   ·   " + where + "   ·   " + use, () =>
+                        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+                        row.Controls.Add(new Label { Text = num++ + "  " + p + "   ·   " + (n.Open ? "open, never used" : where), AutoSize = false, Size = new Size(360, 34), TextAlign = ContentAlignment.MiddleLeft });
+                        if (!n.Open)
                         {
-                            if (never.Contains(p)) never.Remove(p);
-                            else if (order.Contains(p)) { order.Remove(p); never.Add(p); }
-                            else order.Insert(0, p);
-                            Cfg.Set("order", string.Join("\n", order));
-                            Cfg.Set("never", string.Join("\n", never));
-                            Render();
-                        });
-                        b.Width = 600;
-                        b.TextAlign = ContentAlignment.MiddleLeft;
-                        b.Margin = new Padding(0, 4, 0, 0);
+                            row.Controls.Add(Small(never.Contains(p) ? "Never" : "Allowed", 90, () =>
+                            {
+                                if (!never.Remove(p)) never.Add(p);
+                                Cfg.Set("never", string.Join("\n", never));
+                                Render();
+                            }));
+                            if (Rank.MyOrder)
+                                foreach (var step in new[] { -1, 1 })
+                                    row.Controls.Add(Small(step < 0 ? "▲" : "▼", 44, () =>
+                                    {
+                                        int at = order.IndexOf(p), to = at + step;
+                                        if (at < 0 || to < 0 || to >= order.Count) return;
+                                        order[at] = order[to];
+                                        order[to] = p;
+                                        Cfg.Set("order", string.Join("\n", order));
+                                        Render();
+                                    }));
+                        }
+                        Add(row);
                     }
                     Button_("Scan again", () => { Wlan.Scan(); var t = new System.Windows.Forms.Timer { Interval = 3000 }; t.Tick += (s, e) => { t.Dispose(); Render(); }; t.Start(); });
                     if (Wlan.LastError.Length > 0) { Text_(Wlan.LastError, 10, true, ColorOf(Level.Down)); Button_("Open Location settings", () => Start("ms-settings:privacy-location")); }
@@ -338,8 +387,9 @@ namespace NovaConnect
                     Check("Prepare backup when the signal is low", Cfg.On("prepare", true), v => Cfg.Set("prepare", v));
                     break;
                 case 3:
-                    Watch("Download", () => Cfg.Str("down", "-") + " Mbps");
-                    Watch("Upload", () => Cfg.Str("up", "-") + " Mbps");
+                    Watch("Download", () => Units.Stored(Cfg.Str("down", "-")));
+                    Watch("Upload", () => Units.Stored(Cfg.Str("up", "-")));
+                    Choose("Show speed in", "unit", 0, new[] { 0, 1, 2 }, Units.Names, true);
                     Watch("Tested", () => Cfg.Str("speedAt", "never"));
                     Watch("Internet delay", () => Engine.Ms(Engine.Internet));
                     Watch("Delay variation", () => Engine.Variation);

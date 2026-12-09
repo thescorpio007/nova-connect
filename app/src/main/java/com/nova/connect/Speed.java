@@ -50,13 +50,16 @@ final class Speed {
             try { location(c); } catch (Exception e) { Logs.event(c, "error", "", "location: " + e.getMessage()); }
 
             progress = "Testing download";
+            String on = MonitorService.S.onData ? "Mobile data" : MonitorService.S.network;
             HttpURLConnection h = open("https://speed.cloudflare.com/__down?bytes=" + P.num(c, "dataMb", 25) * 800_000L);
+            if (h.getResponseCode() != 200) throw new Exception("the test server answered " + h.getResponseCode());
             long bytes = 0, t = System.nanoTime();
             byte[] buf = new byte[65536];
             try (InputStream in = h.getInputStream()) {
                 int n;
                 while ((n = in.read(buf)) > 0) { bytes += n; if (System.nanoTime() - t > 8_000_000_000L) break; }
             }
+            if (bytes < 100_000) throw new Exception("the download did not complete");
             double down = bytes * 8.0 / ((System.nanoTime() - t) / 1000.0);
             h.disconnect();
 
@@ -74,15 +77,19 @@ final class Speed {
             double up = size * 8.0 / ((System.nanoTime() - t) / 1000.0);
             h.disconnect();
 
-            String d = String.format(Locale.US, "%.1f", down), u = String.format(Locale.US, "%.1f", up);
-            P.set(c, "down", d);
-            P.set(c, "up", u);
+            P.set(c, "down", String.valueOf(down));
+            P.set(c, "up", String.valueOf(up));
             P.set(c, "speedAt", Logs.now());
-            Logs.append(c, Logs.SPEED, "time,network,download_mbps,upload_mbps,internet_ms,ip,city,country,provider",
-                Logs.now() + "," + Logs.csv(MonitorService.S.network) + "," + d + "," + u + "," + (MonitorService.S.net < 0 ? "" : MonitorService.S.net) + ","
-                + P.str(c, "locIp", "") + "," + Logs.csv(P.str(c, "locCity", "")) + "," + Logs.csv(P.str(c, "locCountry", "")) + "," + Logs.csv(P.str(c, "locIsp", "")));
-            return "Download " + d + " Mbps · Upload " + u + " Mbps";
+            if (!on.equals("Mobile data")) Rank.speed(c, on, down);
+            Logs.append(c, Logs.SPEED, "time,network,download,upload,unit,internet_ms,ip,city,country,provider",
+                Logs.now() + "," + Logs.csv(on) + "," + Units.value(c, down) + "," + Units.value(c, up) + "," + Units.name(c) + ","
+                + (MonitorService.S.net < 0 ? "" : MonitorService.S.net) + "," + P.str(c, "locIp", "") + "," + Logs.csv(P.str(c, "locCity", "")) + ","
+                + Logs.csv(P.str(c, "locCountry", "")) + "," + Logs.csv(P.str(c, "locIsp", "")));
+            return "Download " + Units.value(c, down) + " " + Units.name(c) + " · Upload " + Units.value(c, up) + " " + Units.name(c);
         } catch (Exception e) {
+            P.set(c, "down", "failed");
+            P.set(c, "up", "failed");
+            P.set(c, "speedAt", Logs.now());
             Logs.event(c, "error", MonitorService.S.network, "speed test: " + e.getMessage());
             return "Speed test failed: " + e.getMessage();
         } finally {

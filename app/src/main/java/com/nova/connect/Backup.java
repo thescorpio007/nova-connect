@@ -7,7 +7,7 @@ import org.json.JSONObject;
 /** Saves and restores the settings (never the GitHub key). */
 final class Backup {
     private static final String[] KEYS = {"checkMs", "misses", "holdS", "weakSwitch", "prepare", "speedHours", "dataMb", "warnPlace",
-        "showPlace", "floating", "autostart", "sound", "order", "never", "tcRepo"};
+        "showPlace", "mode", "unit", "useData", "batterySave", "floating", "autostart", "sound", "order", "never", "tcRepo"};
     private static final String NAME = "settings-backup.json";
 
     static String save(Context c) {

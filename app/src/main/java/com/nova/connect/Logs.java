@@ -10,7 +10,7 @@ import java.util.*;
 
 /** History kept as plain files in Download/NovaConnect (app folder until storage is allowed). Nothing is deleted by the app. */
 final class Logs {
-    static final String EVENTS = "events.csv", MINUTES = "minutes.csv", SPEED = "speed.csv", DETAILS = "failures.txt", CRASHES = "crashes.txt";
+    static final String EVENTS = "events.csv", MINUTES = "minutes.csv", SPEED = "speed-tests.csv", DETAILS = "failures.txt", CRASHES = "crashes.txt";
 
     static String time(long t) { return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date(t)); }
     static String now() { return time(System.currentTimeMillis()); }
@@ -101,6 +101,7 @@ final class Logs {
             String v = P.str(c, k, "");
             if (v.length() > 2) s = s.replace(v, "[hidden]");
         }
+        s = s.replaceAll("(?i)\\b([0-9a-f]{2}:){5}[0-9a-f]{2}\\b", "xx:xx:xx:xx:xx:xx");
         return s.replaceAll("\\b\\d{1,3}(\\.\\d{1,3}){3}\\b", "x.x.x.x");
     }
 

@@ -3,52 +3,54 @@ package com.nova.connect;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.RingtoneManager;
 import android.net.TrafficStats;
 import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.net.wifi.WifiManager;
 import java.util.*;
 
 /**
- * The watcher. Every half second it pings the router; every 5 s (every second once something looks wrong) it checks the
- * real internet. After 2 misses it moves to the best other saved network.
+ * The watcher. It pings the router every half second (every 5 s when the device is idle on battery) and checks the real
+ * internet. After repeated misses it moves to the best other saved network that has a password; when none works it can
+ * hand over to mobile data. It never connects to a network without a password.
  */
 @SuppressWarnings("deprecation")
 public class MonitorService extends Service {
     static final int OK = 0, WEAK = 1, DOWN = 2, PAUSED = 3;
+    static final int SLOW_MS = 1500, AMBER_MS = 1000;
 
     /** What the screens, the lamp and the report show. */
     static final class State {
         volatile int level = PAUSED;
-        volatile String title = "Starting", network = "";
+        volatile String title = "Starting", network = "", mac = "";
         volatile int ping = -1, net = -1, rssi = -127, lost = 0, checks = 0;
         volatile long rate = 0;
         volatile String lastSwitch = "none yet";
+        volatile boolean onData, roamAsk;
+        volatile String openAsk = "";
     }
     static final State S = new State();
     static volatile boolean running;
 
-    private volatile boolean stop, switchNow;
+    private volatile boolean stop, switchNow, stayAsked, useDataAsked, fullSpeed = true;
     private Thread loop, netLoop;
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifiLock;
-    private volatile int netFails;
-    private int gwFails;
-    private boolean gwAnswered;
-    private String gwSsid = "";
-    private long lastSwitchAt, quietUntil, minuteStart, lastScan, downSince;
+    private volatile int netFails, slowChecks, amberChecks;
+    private int gwFails, openId = -1, afterLeft;
+    private boolean gwAnswered, inFailure, roamOk;
+    private String gwSsid = "", openName = "", higher = "";
+    private long lastSwitchAt, quietUntil, minuteStart, lastScan, downSince, soundAt, higherSince, higherChecked, slowSwitchAt, dataTryAt, openToldAt, roamToldAt;
     private final HashMap<String, Long> bad = new HashMap<>();
     private final ArrayDeque<String> recent = new ArrayDeque<>();
     private final ArrayDeque<Long> switches = new ArrayDeque<>();
     private int mChecks, mLost, mPingSum, mPingN, mNetSum, mNetN, mRssiSum, mRssiN;
     private long mRx, mTx;
-
-    private int afterLeft;
-    private boolean inFailure;
-    private long soundAt;
 
     /** About 5 minutes of checks are held back; after a failure the next 3 minutes are written too. */
     private void record(String line) {
@@ -59,6 +61,13 @@ public class MonitorService extends Service {
         }
         recent.addLast(line);
         while (recent.size() > 600) recent.removeFirst();
+    }
+
+    private void dump(String why) {
+        Logs.append(this, Logs.DETAILS, null, "--- " + Logs.now() + " " + why);
+        for (String s : recent) Logs.append(this, Logs.DETAILS, null, s);
+        recent.clear();
+        afterLeft = 360;
     }
 
     private void alarm() {
@@ -80,7 +89,9 @@ public class MonitorService extends Service {
 
     static String statusText(Context c) {
         return "State: " + S.title + (S.network.isEmpty() ? "" : " · " + S.network)
+            + "\nRouter MAC: " + (S.mac.isEmpty() ? "-" : S.mac)
             + "\nMonitoring: " + (running ? (P.on(c, "paused", false) ? "paused" : "on") : "off")
+            + "\nChoosing by: " + (Rank.myOrder(c) ? "my order" : "best performance")
             + "\nSignal: " + (S.rssi > -127 ? S.rssi + " dBm" : "-")
             + "\nRouter: " + ms(S.ping) + " · Internet: " + ms(S.net)
             + "\nLost checks: " + S.lost + " of " + S.checks
@@ -100,6 +111,7 @@ public class MonitorService extends Service {
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NovaConnect:watch");
         wake.acquire();
         wifiLock = Net.wifi(this).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "NovaConnect");
+        wifiLock.setReferenceCounted(false);
         wifiLock.acquire();
         S.lastSwitch = P.str(this, "lastSwitch", "none yet");
         minuteStart = System.currentTimeMillis();
@@ -113,17 +125,20 @@ public class MonitorService extends Service {
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
-        if (i != null && "switch".equals(i.getAction())) switchNow = true;
-        if (i != null && "test".equals(i.getAction())) {
+        String a = i == null ? null : i.getAction();
+        if ("switch".equals(a)) switchNow = true;
+        if ("stay".equals(a)) stayAsked = true;
+        if ("usedata".equals(a)) useDataAsked = true;
+        if ("test".equals(a)) {
             Context app = getApplicationContext();
             new Thread(() -> Speed.test(app)).start();
         }
-        if (i != null && "pause".equals(i.getAction())) {
+        if ("pause".equals(a)) {
             boolean p = !P.on(this, "paused", false);
             P.set(this, "paused", p);
             Logs.event(this, p ? "paused" : "resumed", S.network, "by user");
         }
-        if (i != null && "refresh".equals(i.getAction())) Lamp.update(this);
+        if ("refresh".equals(a)) Lamp.update(this);
         return START_STICKY;
     }
 
@@ -132,6 +147,7 @@ public class MonitorService extends Service {
         stop = true;
         if (loop != null) loop.interrupt();
         if (netLoop != null) netLoop.interrupt();
+        leaveData();
         if (wake != null && wake.isHeld()) wake.release();
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         Lamp.remove(this);
@@ -139,23 +155,37 @@ public class MonitorService extends Service {
     }
 
     private void netLoop() {
-        int n = 0;
+        long checkedAt = 0, houseAt = 0;
         while (!stop) {
             try {
-                if (!P.on(this, "paused", false) && (Net.wifiConnected(this) || Net.wired(this))) {
-                    int ms = Net.internet(this);
-                    S.net = ms;
-                    Net.quality(ms);
-                    if (ms < 0) netFails++; else { netFails = 0; mNetSum += ms; mNetN++; }
-                } else { netFails = 0; S.net = -1; }
-                int wait = netFails > 0 ? 1 : 5;
-                for (int k = 0; k < wait && !stop; k++) Thread.sleep(1000);
-                if (++n % 6 == 0) {
+                long now = System.currentTimeMillis();
+                int every = netFails > 0 ? 1000 : fullSpeed ? 5000 : 30_000;
+                if (now - checkedAt >= every) {
+                    checkedAt = now;
+                    if (!P.on(this, "paused", false) && (Net.wifiConnected(this) || Net.wired(this) || Net.cellularUp(this))) {
+                        String on = Net.wifiConnected(this) ? S.network : "";
+                        int ms = Net.internet(this);
+                        S.net = ms;
+                        Net.quality(ms);
+                        if (ms < 0) netFails++;
+                        else {
+                            netFails = 0;
+                            mNetSum += ms;
+                            mNetN++;
+                            if (!on.isEmpty() && on.equals(S.network)) Rank.sample(this, on, ms);
+                        }
+                        slowChecks = ms > SLOW_MS ? slowChecks + 1 : 0;
+                        amberChecks = ms > AMBER_MS ? amberChecks + 1 : 0;
+                    } else { netFails = slowChecks = amberChecks = 0; S.net = -1; }
+                }
+                if (now - houseAt >= 30_000) {
+                    houseAt = now;
                     Updater.maybe(this);
                     Speed.maybe(this);
                     Speed.watchPlace(this);
                 }
                 Connector.maybe(this);
+                Thread.sleep(1000);
             } catch (InterruptedException e) {
                 return;
             } catch (Exception e) {
@@ -173,12 +203,28 @@ public class MonitorService extends Service {
                 Logs.event(this, "error", S.network, String.valueOf(e));
                 Net.sleep(3000);
             }
-            long wait = P.checkMs(this) - (System.currentTimeMillis() - t0);
+            long wait = (fullSpeed ? P.checkMs(this) : 5000) - (System.currentTimeMillis() - t0);
             Net.sleep(Math.max(50, wait));
         }
     }
 
-    private long lastRateAt, lastRateBytes;
+    private long lastRateAt, lastRateBytes, powerAt;
+
+    /** Full speed while the screen is on, while charging or while data is flowing. */
+    private void power(long now) {
+        if (now - powerAt < 2000) return;
+        powerAt = now;
+        boolean full = true;
+        if (P.on(this, "batterySave", true)) {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            boolean charging = b == null || b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            full = pm.isInteractive() || charging || S.rate > 30_000;
+        }
+        fullSpeed = full;
+        if (full && !wifiLock.isHeld()) wifiLock.acquire();
+        if (!full && wifiLock.isHeld()) wifiLock.release();
+    }
 
     private void tick() {
         long now = System.currentTimeMillis();
@@ -188,27 +234,60 @@ public class MonitorService extends Service {
             lastRateAt = now;
             lastRateBytes = total;
         }
+        power(now);
         if (now - minuteStart >= 60_000) minute(now);
-        if (P.on(this, "paused", false)) { show(PAUSED, "Paused", S.network); switchNow = false; Net.sleep(1000); return; }
-        if (Net.wired(this)) { show(netFails >= 2 ? DOWN : OK, netFails >= 2 ? "No internet on cable" : "Wired connection", "Ethernet"); Net.sleep(1000); return; }
-        if (!Net.wifi(this).isWifiEnabled()) { show(PAUSED, "Wi-Fi is off", ""); Net.sleep(1000); return; }
+        if (P.on(this, "paused", false)) { leaveData(); S.openAsk = ""; S.roamAsk = false; show(PAUSED, "Paused", S.network); switchNow = false; Net.sleep(1000); return; }
+        if (Net.wired(this)) { leaveData(); show(netFails >= 2 ? DOWN : OK, netFails >= 2 ? "No internet on cable" : "Wired connection", "Ethernet"); Net.sleep(1000); return; }
+        if (!Net.wifi(this).isWifiEnabled()) {
+            S.onData = false;
+            S.mac = "";
+            boolean cell = Net.cellularUp(this);
+            show(cell ? WEAK : PAUSED, cell ? "Mobile data (Wi-Fi is off)" : "Wi-Fi is off", "");
+            Net.sleep(1000);
+            return;
+        }
+        if (stayAsked) { stayAsked = false; stay(); return; }
+        if (useDataAsked) { useDataAsked = false; roamOk = true; S.roamAsk = false; toData("asked by you"); return; }
 
         if (!Net.wifiConnected(this)) {
-            if (downSince == 0) { downSince = now; Logs.event(this, "drop", S.network, "Wi-Fi disconnected"); dump("Wi-Fi disconnected"); alarm(); }
-            record(Logs.now() + " not connected");
-            show(DOWN, "Not connected", S.network);
             S.rssi = -127;
             S.ping = -1;
+            S.mac = "";
+            if (S.onData) {
+                downSince = 0;
+                show(netFails >= 3 ? DOWN : WEAK, netFails >= 3 ? "Mobile data: no internet" : "Mobile data", "");
+                if (switchNow || now - dataTryAt >= 120_000) { switchNow = false; retryFromData(); }
+                return;
+            }
+            if (downSince == 0) {
+                downSince = now;
+                if (openName.isEmpty()) { Logs.event(this, "drop", S.network, "Wi-Fi disconnected"); dump("Wi-Fi disconnected"); Rank.drop(this, S.network); alarm(); }
+            }
+            record(Logs.now() + " not connected");
+            boolean cell = Net.cellularUp(this);
+            show(cell ? WEAK : DOWN, cell ? "Mobile data" : "Not connected", cell ? "" : S.network);
             if (switchNow || now - downSince >= 2500) { switchNow = false; switchBest("not connected", true); }
             return;
         }
         downSince = 0;
+        if (S.onData) { S.onData = false; Logs.event(this, "wifi", Net.clean(Net.info(this).getSSID()), "back from mobile data"); }
         WifiInfo wi = Net.info(this);
         String ssid = Net.clean(wi.getSSID());
         int rssi = wi.getRssi();
         Logs.remember(this, ssid);
-        if (!ssid.equals(gwSsid)) { gwSsid = ssid; gwFails = 0; gwAnswered = false; netFails = 0; S.lost = 0; S.checks = 0; }
+
+        // Never stay on a network without a password unless you said so.
+        if (Net.currentOpen(this, wi)) {
+            if (ssid.isEmpty() || !ssid.equals(P.str(this, "openOk", ""))) { blockOpen(ssid, wi.getNetworkId()); return; }
+        } else if (!ssid.isEmpty()) {
+            P.set(this, "openOk", "");
+        }
+        openName = "";
+        if (S.openAsk.equals(ssid)) S.openAsk = "";
+
+        if (!ssid.equals(gwSsid)) { gwSsid = ssid; gwFails = 0; gwAnswered = false; netFails = slowChecks = amberChecks = 0; S.lost = 0; S.checks = 0; }
         S.network = ssid;
+        S.mac = Net.mac(wi);
         S.rssi = rssi;
         mRssiSum += rssi;
         mRssiN++;
@@ -219,30 +298,65 @@ public class MonitorService extends Service {
         mChecks++;
         if (ping >= 0) { gwAnswered = true; gwFails = 0; mPingSum += ping; mPingN++; }
         else if (gwAnswered) { gwFails++; S.lost++; mLost++; }   // routers that never answer ping are not counted
-        record(Logs.now() + " " + ssid + " signal " + rssi + " router " + ms(ping) + " internet " + ms(S.net));
+        record(Logs.now() + " " + ssid + " " + S.mac + " signal " + rssi + " router " + ms(ping) + " internet " + ms(S.net));
 
         boolean routerDown = gwFails >= P.misses(this);
         boolean netDown = netFails >= P.misses(this);
         if (routerDown || netDown) show(DOWN, routerDown ? "Router not answering" : "No internet", ssid);
+        else if (amberChecks >= 2) show(WEAK, "Slow internet", ssid);
         else if (rssi < -75 || gwFails > 0 || netFails > 0) show(WEAK, "Weak connection", ssid);
-        else show(OK, "Connected", ssid);
+        else { show(OK, "Connected", ssid); S.roamAsk = false; roamOk = false; }
 
         if (!routerDown && !netDown) inFailure = false;
         else if (!inFailure) {
             inFailure = true;
             String why = routerDown ? "router stopped answering" : "no internet";
             Logs.event(this, "failure", ssid, why);
+            Rank.drop(this, ssid);
             dump(why);
             alarm();
         }
 
+        boolean settled = now - lastSwitchAt > P.holdS(this) * 1000L;
         if (switchNow) { switchNow = false; switchBest("asked by you", true); return; }
         if (routerDown || netDown) {
             if (now - lastSwitchAt > 8000) switchBest(routerDown ? "router stopped answering" : "no internet", true);
-        } else if (rssi < -78 && now - lastSwitchAt > P.holdS(this) * 1000L && P.on(this, "weakSwitch", true)) {
+        } else if (rssi < -78 && settled && P.on(this, "weakSwitch", true)) {
             switchBest("weak signal " + rssi + " dBm", false);
-        } else if (rssi < -70 && now - lastScan > 30_000 && P.on(this, "prepare", true)) {
-            scan();
+        } else if (slowChecks >= 3 && settled && S.rate < 200_000 && now - slowSwitchAt > 300_000) {
+            slowSwitchAt = now;          // a busy line answers slowly too, so only when little data is flowing
+            switchBest("slow internet " + S.net + " ms", false);
+        } else {
+            if (Rank.myOrder(this)) backToHigher(now);
+            boolean low = rssi < -70 && P.on(this, "prepare", true);
+            if ((low || (Rank.myOrder(this) && fullSpeed)) && now - lastScan > (low ? 30_000 : 60_000)) scan();
+        }
+    }
+
+    /** "My order": go back to a higher choice once it has been in good range for a minute. */
+    private void backToHigher(long now) {
+        if (now - higherChecked < 5000) return;
+        higherChecked = now;
+        List<String> order = Rank.list(this, "order");
+        int mine = order.indexOf(S.network);
+        int above = mine < 0 ? order.size() : mine;
+        if (above == 0 || now - lastScan > 90_000) { higher = ""; return; }
+        List<String> never = Rank.list(this, "never");
+        Net.Saved best = null;
+        int at = above;
+        for (Net.Saved s : Net.saved(this)) {
+            int p = order.indexOf(s.ssid);
+            if (p < 0 || p >= at || s.open || !s.visible || s.rssi < -72 || never.contains(s.ssid)) continue;
+            Long b = bad.get(s.ssid);
+            if (b != null && now - b < 600_000) continue;
+            best = s;
+            at = p;
+        }
+        if (best == null) { higher = ""; return; }
+        if (!best.ssid.equals(higher)) { higher = best.ssid; higherSince = now; return; }
+        if (now - higherSince >= 60_000 && now - lastSwitchAt > P.holdS(this) * 1000L) {
+            higher = "";
+            go(best, "your higher choice is back");
         }
     }
 
@@ -251,46 +365,63 @@ public class MonitorService extends Service {
         try { Net.wifi(this).startScan(); } catch (Exception ignored) { }
     }
 
-    private int score(Net.Saved s, List<String> order) {
-        int v = s.rssi + (s.fast && s.rssi > -70 ? 8 : 0);
-        int p = order.indexOf(s.ssid);
-        if (p >= 0) v += Math.max(0, 40 - p * 10);
-        return v;
+    /** The best protected saved network in range, not counting the one in use. */
+    private Net.Saved best(List<Net.Saved> all) {
+        long now = System.currentTimeMillis();
+        List<String> never = Rank.list(this, "never");
+        Rank.sort(this, all);
+        for (Net.Saved s : all) {
+            Logs.remember(this, s.ssid);
+            if (s.ssid.equals(S.network) && Net.wifiConnected(this)) continue;
+            if (s.open || !s.visible || s.rssi < -85 || never.contains(s.ssid)) continue;
+            Long b = bad.get(s.ssid);
+            if (b != null && now - b < 120_000) continue;
+            return s;
+        }
+        return null;
     }
 
     private void switchBest(String reason, boolean failure) {
         long now = System.currentTimeMillis();
         if (now < quietUntil && !reason.startsWith("asked")) return;
         if (now - lastScan > 10_000) scan();
-        List<String> order = Arrays.asList(P.str(this, "order", "").split("\n"));
-        List<String> off = Arrays.asList(P.str(this, "never", "").split("\n"));
-        Net.Saved best = null;
-        int current = Integer.MIN_VALUE;
-        for (Net.Saved s : Net.saved(this)) {
-            Logs.remember(this, s.ssid);
-            if (s.ssid.equals(S.network) && Net.wifiConnected(this)) { current = score(s, order); continue; }
-            if (!s.visible || s.rssi < -85 || off.contains(s.ssid)) continue;
-            Long b = bad.get(s.ssid);
-            if (b != null && now - b < 120_000) continue;
-            if (best == null || score(s, order) > score(best, order)) best = s;
+        List<Net.Saved> all = Net.saved(this);
+        Net.Saved best = best(all);
+        if (best == null) {
+            quietUntil = now + 5000;
+            if (failure && Net.wifiConnected(this) && !reason.startsWith("asked")) toData(reason);
+            return;
         }
-        if (best == null) { quietUntil = now + 5000; return; }
-        if (!failure && (best.rssi < -70 || score(best, order) < current + 12)) { lastSwitchAt = now; return; }
+        if (!failure) {
+            Net.Saved current = null;
+            for (Net.Saved s : all) if (s.ssid.equals(S.network)) current = s;
+            if (best.rssi < -70) return;
+            if (reason.startsWith("slow")) {
+                int seen = Rank.latency(this, best.ssid);
+                if (seen > 0 && seen > S.net * 6 / 10) return;
+            } else if (current != null && Rank.score(this, best) < Rank.score(this, current) + 12) {
+                lastSwitchAt = now;
+                return;
+            }
+        }
+        if (failure && !S.network.isEmpty() && !reason.startsWith("asked")) bad.put(S.network, now);
+        go(best, reason);
+    }
 
+    private void go(Net.Saved best, String reason) {
         String from = S.network;
-        if (failure && !from.isEmpty() && !reason.startsWith("asked")) { bad.put(from, now); }
         show(WEAK, "Switching", best.ssid);
         long t = System.currentTimeMillis();
         boolean ok = Net.connect(this, best.id, best.ssid, 8000);
         long took = System.currentTimeMillis() - t;
         lastSwitchAt = System.currentTimeMillis();
-        gwFails = 0;
-        netFails = 0;
+        gwFails = netFails = slowChecks = amberChecks = 0;
         if (ok) {
             S.network = best.ssid;
+            openName = "";
             S.lastSwitch = String.format(Locale.US, "%.1f s, %s", took / 1000.0, Logs.now().substring(5, 16));
             P.set(this, "lastSwitch", S.lastSwitch);
-            Logs.event(this, "switch", best.ssid, "from " + from + " · " + reason + " · " + took + " ms");
+            Logs.event(this, "switch", best.ssid, "from " + from + " · " + reason + " · " + took + " ms · " + best.mac);
         } else {
             bad.put(best.ssid, lastSwitchAt);
             Logs.event(this, "switch-failed", best.ssid, "from " + from + " · " + reason);
@@ -304,11 +435,89 @@ public class MonitorService extends Service {
         }
     }
 
-    private void dump(String why) {
-        Logs.append(this, Logs.DETAILS, null, "--- " + Logs.now() + " " + why);
-        for (String s : recent) Logs.append(this, Logs.DETAILS, null, s);
-        recent.clear();
-        afterLeft = 360;
+    private void waitDisconnected() {
+        for (int i = 0; i < 12 && Net.wifiConnected(this); i++) Net.sleep(250);
+    }
+
+    /** No saved Wi-Fi works: let go of Wi-Fi so that Android uses mobile data. */
+    private void toData(String reason) {
+        if (!P.on(this, "useData", true) || !Net.dataAvailable(this)) return;
+        long now = System.currentTimeMillis();
+        if (Net.roaming(this) && !roamOk) {
+            S.roamAsk = true;
+            if (now - roamToldAt > 600_000) {
+                roamToldAt = now;
+                Lamp.ask(this, 22, "No Wi-Fi internet", "Mobile data is roaming and may cost money.", "USE MOBILE DATA", "usedata");
+            }
+            return;
+        }
+        Net.wifi(this).disconnect();
+        waitDisconnected();
+        S.onData = true;
+        S.roamAsk = false;
+        dataTryAt = now;
+        netFails = gwFails = 0;
+        lastSwitchAt = now;
+        Logs.event(this, "mobile-data", S.network, "no saved Wi-Fi works: " + reason);
+        show(WEAK, "Mobile data", "");
+    }
+
+    /** Every 2 minutes on mobile data: try the best saved network and stay only if the internet works there. */
+    private void retryFromData() {
+        dataTryAt = System.currentTimeMillis();
+        scan();
+        S.network = "";
+        Net.Saved best = best(Net.saved(this));
+        if (best == null) return;
+        boolean ok = Net.connect(this, best.id, best.ssid, 8000);
+        if (ok && (Net.internet(this) >= 0 || Net.internet(this) >= 0)) {
+            S.onData = false;
+            S.network = best.ssid;
+            roamOk = false;
+            lastSwitchAt = System.currentTimeMillis();
+            netFails = gwFails = slowChecks = amberChecks = 0;
+            Logs.event(this, "wifi", best.ssid, "back from mobile data");
+            return;
+        }
+        bad.put(best.ssid, System.currentTimeMillis() + 150_000);   // so the next try picks another one
+        Net.wifi(this).disconnect();
+        waitDisconnected();
+    }
+
+    /** Lets Android join Wi-Fi again after Nova had let go of it. */
+    private void leaveData() {
+        if (!S.onData && openName.isEmpty()) return;
+        S.onData = false;
+        openName = "";
+        try { Net.wifi(this).reconnect(); } catch (Exception ignored) { }
+    }
+
+    private void blockOpen(String ssid, int id) {
+        long now = System.currentTimeMillis();
+        Net.wifi(this).disconnect();
+        openName = ssid.isEmpty() ? "open network" : ssid;
+        openId = id;
+        S.openAsk = openName;
+        if (now - openToldAt > 60_000) {
+            openToldAt = now;
+            Logs.event(this, "open-blocked", openName, "left a network without a password");
+            Lamp.ask(this, 23, "Left open Wi-Fi: " + openName, "It has no password. Stay only if you chose it.", "STAY ON IT", "stay");
+        }
+        show(WEAK, "Open Wi-Fi blocked", openName);
+        waitDisconnected();
+        S.network = "";
+    }
+
+    private void stay() {
+        if (S.openAsk.isEmpty() || openId < 0) return;
+        String ssid = S.openAsk;
+        P.set(this, "openOk", ssid);
+        S.openAsk = "";
+        openName = "";
+        S.onData = false;
+        Logs.event(this, "open-allowed", ssid, "by user");
+        Net.connect(this, openId, ssid, 8000);
+        lastSwitchAt = System.currentTimeMillis();
     }
 
     private void minute(long now) {
@@ -327,7 +536,7 @@ public class MonitorService extends Service {
     private void show(int level, String title, String network) {
         S.level = level;
         S.title = title;
-        String k = level + title + network + (S.net >= 0 ? S.net / 50 : -1);
+        String k = level + title + network + S.openAsk + S.roamAsk + (S.net >= 0 ? S.net / 50 : -1);
         if (!k.equals(shown)) { shown = k; Lamp.update(this); }
     }
 }

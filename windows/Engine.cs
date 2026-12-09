@@ -22,6 +22,15 @@ namespace NovaConnect
         public static volatile string Network = "";
         public static volatile int Ping = -1, Internet = -1, Signal = -1, Lost = 0, Checks = 0;
         public static long Rate;
+        public static volatile string Mac = "";
+        /// <summary>Set when an open network was left; the window asks "Stay?".</summary>
+        public static volatile string OpenAsk;
+        static volatile string stayOn;
+        public const int SlowMs = 1500, AmberMs = 1000;
+        static volatile int slowChecks, amberChecks;
+        static DateTime slowSwitchAt = DateTime.MinValue, higherSince, openToldAt = DateTime.MinValue;
+        static string higher = "";
+        public static void Stay(string profile) { stayOn = profile; }
         static volatile bool switchNow;
         static volatile int netFails;
 
@@ -85,6 +94,8 @@ namespace NovaConnect
         public static string StatusText()
         {
             return "State: " + Title + (Network.Length > 0 ? " · " + Network : "")
+                + "\r\nRouter MAC: " + (Mac.Length == 0 ? "-" : Mac)
+                + "\r\nChoosing by: " + (Rank.MyOrder ? "my order" : "best performance")
                 + "\r\nSignal: " + (Signal < 0 ? "-" : Signal + " %")
                 + "\r\nRouter: " + Ms(Ping) + " · Internet: " + Ms(Internet)
                 + "\r\nLost checks: " + Lost + " of " + Checks
@@ -164,9 +175,13 @@ namespace NovaConnect
                 {
                     if (!Paused && NetworkInterface.GetIsNetworkAvailable())
                     {
+                        var on = Network;
                         int ms = CheckInternet();
                         Internet = ms;
                         Quality(ms);
+                        slowChecks = ms > SlowMs ? slowChecks + 1 : 0;
+                        amberChecks = ms > AmberMs ? amberChecks + 1 : 0;
+                        if (ms >= 0 && on == Network) Rank.Sample(on, ms);
                         netFails = ms < 0 ? netFails + 1 : 0;
                         if (ms >= 0) { mNet += ms; mNetN++; }
                     }
@@ -231,23 +246,44 @@ namespace NovaConnect
             }
             if ((now - minute).TotalSeconds >= 60) Minute(now);
             if (Paused) { Show(Level.Paused, "Paused", Network); switchNow = false; Thread.Sleep(1000); return; }
+            var stay = stayOn;
+            if (stay != null)
+            {
+                stayOn = null;
+                openLeft = "";
+                Cfg.Set("openOk", stay);
+                Logs.Event("open-allowed", stay, "by user");
+                Wlan.Connect(stay);
+                lastSwitch = now;
+                Thread.Sleep(2000);
+                return;
+            }
 
             var cur = Wlan.Connection();
             bool cable = Gateway(NetworkInterfaceType.Ethernet) != null;
             if (!cur.Connected)
             {
                 if (cable) { Show(netFails >= 2 ? Level.Down : Level.Ok, netFails >= 2 ? "No internet on cable" : "Wired connection", "Ethernet"); Thread.Sleep(1000); return; }
-                if (downSince == null) { downSince = now; Logs.Event("drop", Network, "Wi-Fi disconnected"); Dump("Wi-Fi disconnected"); Alarm(); }
+                if (downSince == null) { downSince = now; if (openLeft.Length == 0) { Logs.Event("drop", Network, "Wi-Fi disconnected"); Dump("Wi-Fi disconnected"); Rank.Drop(Network); Alarm(); } }
                 Record(Logs.Now + " not connected");
                 Show(Level.Down, "Not connected", Network);
-                Signal = -1; Ping = -1;
+                Signal = -1; Ping = -1; Mac = "";
                 if (switchNow || (now - downSince.Value).TotalSeconds >= 2.5) { switchNow = false; SwitchBest("not connected", true); }
                 return;
             }
             downSince = null;
             var name = cur.Profile;
             Logs.Remember(name);
-            if (name != gwName) { gwName = name; gwFails = 0; gwAnswered = false; netFails = 0; Lost = 0; Checks = 0; }
+            // Never stay on a network without a password unless you said so.
+            if (cur.Open)
+            {
+                if (name != Cfg.Str("openOk")) { BlockOpen(name); return; }
+            }
+            else if (Cfg.Str("openOk").Length > 0) Cfg.Set("openOk", "");
+            openLeft = "";
+            if (name != gwName) { gwName = name; gwFails = 0; gwAnswered = false; netFails = slowChecks = amberChecks = 0; Lost = 0; Checks = 0; }
+            Mac = cur.Mac;
+            Network = name;
             Signal = cur.Signal;
             mSig += cur.Signal; mSigN++;
             int ping = PingRouter();
@@ -255,11 +291,12 @@ namespace NovaConnect
             Checks++; mChecks++;
             if (ping >= 0) { gwAnswered = true; gwFails = 0; mPing += ping; mPingN++; }
             else if (gwAnswered) { gwFails++; Lost++; mLost++; }
-            Record(Logs.Now + " " + name + " signal " + cur.Signal + "% router " + Ms(ping) + " internet " + Ms(Internet));
+            Record(Logs.Now + " " + name + " " + cur.Mac + " signal " + cur.Signal + "% router " + Ms(ping) + " internet " + Ms(Internet));
 
             int misses = Cfg.Num("misses", 2);
             bool routerDown = gwFails >= misses, netDown = netFails >= misses;
             if (routerDown || netDown) Show(Level.Down, routerDown ? "Router not answering" : "No internet", name);
+            else if (amberChecks >= 2) Show(Level.Weak, "Slow internet", name);
             else if (cur.Signal < 45 || gwFails > 0 || netFails > 0) Show(Level.Weak, "Weak connection", name);
             else Show(Level.Ok, "Connected", name);
 
@@ -269,6 +306,7 @@ namespace NovaConnect
                 inFailure = true;
                 var why = routerDown ? "router stopped answering" : "no internet";
                 Logs.Event("failure", name, why);
+                Rank.Drop(name);
                 Dump(why);
                 Alarm();
             }
@@ -278,15 +316,61 @@ namespace NovaConnect
             {
                 if ((now - lastSwitch).TotalSeconds > 8) SwitchBest(routerDown ? "router stopped answering" : "no internet", true);
             }
-            else if (cur.Signal < 35 && (now - lastSwitch).TotalSeconds > Cfg.Num("holdS", 60) && Cfg.On("weakSwitch", true))
+            else if (cur.Signal < 35 && Settled(now) && Cfg.On("weakSwitch", true))
                 SwitchBest("weak signal " + cur.Signal + "%", false);
-            else if (cur.Signal < 50 && (now - lastScan).TotalSeconds > 30 && Cfg.On("prepare", true)) { lastScan = now; Wlan.Scan(); }
+            else if (slowChecks >= 3 && Settled(now) && Rate < 200000 && (now - slowSwitchAt).TotalSeconds > 300)
+            {
+                slowSwitchAt = now;   // a busy line answers slowly too, so only when little data is flowing
+                SwitchBest("slow internet " + Internet + " ms", false);
+            }
+            else
+            {
+                if (Rank.MyOrder) BackToHigher(now);
+                bool low = cur.Signal < 50 && Cfg.On("prepare", true);
+                if ((low || Rank.MyOrder) && (now - lastScan).TotalSeconds > (low ? 30 : 60)) { lastScan = now; Wlan.Scan(); }
+            }
         }
 
-        static int Score(Wlan.Network n, List<string> order)
+        static bool Settled(DateTime now) { return (now - lastSwitch).TotalSeconds > Cfg.Num("holdS", 60); }
+
+        static string openLeft = "";
+
+        static void BlockOpen(string name)
         {
-            int p = order.IndexOf(n.Profile);
-            return n.Signal + (p >= 0 ? Math.Max(0, 60 - p * 15) : 0);
+            Wlan.Disconnect();
+            openLeft = name;
+            if ((DateTime.Now - openToldAt).TotalSeconds > 60)
+            {
+                openToldAt = DateTime.Now;
+                Logs.Event("open-blocked", name, "left a network without a password");
+                OpenAsk = name;
+            }
+            Show(Level.Weak, "Open Wi-Fi blocked", name);
+            Mac = "";
+            Thread.Sleep(1500);
+        }
+
+        /// <summary>"My order": go back to a higher choice once it has been in good range for a minute.</summary>
+        static void BackToHigher(DateTime now)
+        {
+            var order = Cfg.List("order");
+            int mine = order.IndexOf(Network);
+            int above = mine < 0 ? order.Count : mine;
+            if (above == 0) { higher = ""; return; }
+            var never = Cfg.List("never");
+            Wlan.Network best = null;
+            foreach (var n in Wlan.Saved())
+            {
+                int p = order.IndexOf(n.Profile);
+                if (p < 0 || p >= above || n.Open || !n.Visible || n.Signal < 55 || never.Contains(n.Profile)) continue;
+                DateTime b;
+                if (Bad.TryGetValue(n.Profile, out b) && (now - b).TotalSeconds < 600) continue;
+                best = n;
+                above = p;
+            }
+            if (best == null) { higher = ""; return; }
+            if (best.Profile != higher) { higher = best.Profile; higherSince = now; return; }
+            if ((now - higherSince).TotalSeconds >= 60 && Settled(now)) { higher = ""; Go(best, "your higher choice is back"); }
         }
 
         static void SwitchBest(string reason, bool failure)
@@ -295,25 +379,36 @@ namespace NovaConnect
             bool asked = reason.StartsWith("asked");
             if (now < quietUntil && !asked) return;
             if ((now - lastScan).TotalSeconds > 10) { lastScan = now; Wlan.Scan(); }
-            var order = Cfg.List("order");
-            var off = Cfg.List("never");
+            var never = Cfg.List("never");
             var connected = Wlan.Connection();
-            Wlan.Network best = null;
-            int current = int.MinValue;
-            foreach (var n in Wlan.Saved())
+            Wlan.Network best = null, current = null;
+            foreach (var n in Rank.Sort(Wlan.Saved()))
             {
                 Logs.Remember(n.Profile);
-                if (connected.Connected && n.Profile == connected.Profile) { current = Score(n, order); continue; }
-                if (!n.Visible || n.Signal < 25 || off.Contains(n.Profile)) continue;
+                if (connected.Connected && n.Profile == connected.Profile) { current = n; continue; }
+                if (best != null || n.Open || !n.Visible || n.Signal < 25 || never.Contains(n.Profile)) continue;
                 DateTime b;
                 if (Bad.TryGetValue(n.Profile, out b) && (now - b).TotalSeconds < 120) continue;
-                if (best == null || Score(n, order) > Score(best, order)) best = n;
+                best = n;
             }
             if (best == null) { quietUntil = now.AddSeconds(5); return; }
-            if (!failure && (best.Signal < 55 || Score(best, order) < current + 20)) { lastSwitch = now; return; }
+            if (!failure)
+            {
+                if (best.Signal < 55) return;
+                if (reason.StartsWith("slow"))
+                {
+                    int seen = Rank.Latency(best.Profile);
+                    if (seen > 0 && seen > Internet * 6 / 10) return;
+                }
+                else if (current != null && Rank.Score(best) < Rank.Score(current) + 20) { lastSwitch = now; return; }
+            }
+            if (failure && Network.Length > 0 && !asked) Bad[Network] = now;
+            Go(best, reason);
+        }
 
+        static void Go(Wlan.Network best, string reason)
+        {
             var from = Network;
-            if (failure && from.Length > 0 && !asked) { Bad[from] = now; }
             Show(Level.Weak, "Switching", best.Profile);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             bool ok = false;
@@ -326,12 +421,13 @@ namespace NovaConnect
                 }
             lastSwitch = DateTime.Now;
             gwFails = 0;
-            netFails = 0;
+            netFails = slowChecks = amberChecks = 0;
             if (ok)
             {
+                openLeft = "";
                 var secs = (sw.ElapsedMilliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture);
                 Cfg.Set("lastSwitch", secs + " s, " + DateTime.Now.ToString("MM-dd HH:mm"));
-                Logs.Event("switch", best.Profile, "from " + from + " · " + reason + " · " + sw.ElapsedMilliseconds + " ms");
+                Logs.Event("switch", best.Profile, "from " + from + " · " + reason + " · " + sw.ElapsedMilliseconds + " ms · " + Wlan.Connection().Mac);
             }
             else
             {
@@ -414,9 +510,11 @@ namespace NovaConnect
             try
             {
                 try { Location(); } catch (Exception e) { Logs.Event("error", "", "location: " + e.Message); }
+                var on = Engine.Network;
                 var q = (HttpWebRequest)WebRequest.Create("https://speed.cloudflare.com/__down?bytes=" + Cfg.Num("dataMb", 25) * 800000L);
                 q.UserAgent = "NovaConnect";
                 q.Timeout = 15000;
+                q.ReadWriteTimeout = 15000;
                 long bytes = 0;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 var buf = new byte[65536];
@@ -426,6 +524,7 @@ namespace NovaConnect
                     int n;
                     while ((n = s.Read(buf, 0, buf.Length)) > 0) { bytes += n; if (sw.ElapsedMilliseconds > 8000) break; }
                 }
+                if (bytes < 100000) throw new Exception("the download did not complete");
                 double down = bytes * 8.0 / Math.Max(1, sw.ElapsedMilliseconds) / 1000.0;
                 int size = (int)Math.Max(500000, Math.Min(Cfg.Num("dataMb", 25) * 200000.0, down * 1000000 / 8 * 2));
                 var u = (HttpWebRequest)WebRequest.Create("https://speed.cloudflare.com/__up");
@@ -439,16 +538,21 @@ namespace NovaConnect
                     for (int sent = 0; sent < size; sent += buf.Length) s.Write(buf, 0, Math.Min(buf.Length, size - sent));
                 using (u.GetResponse()) { }
                 double up = size * 8.0 / Math.Max(1, sw.ElapsedMilliseconds) / 1000.0;
-                var d = down.ToString("0.0", CultureInfo.InvariantCulture);
-                var p = up.ToString("0.0", CultureInfo.InvariantCulture);
-                Cfg.Set("down", d); Cfg.Set("up", p); Cfg.Set("speedAt", Logs.Now);
-                Logs.Append(Logs.Speed, "time,network,download_mbps,upload_mbps,internet_ms,ip,city,country,provider",
-                    Logs.Now + "," + Logs.Csv(Engine.Network) + "," + d + "," + p + "," + (Engine.Internet < 0 ? "" : Engine.Internet.ToString()) + ","
+                Cfg.Set("down", down.ToString(CultureInfo.InvariantCulture));
+                Cfg.Set("up", up.ToString(CultureInfo.InvariantCulture));
+                Cfg.Set("speedAt", Logs.Now);
+                Rank.Speed(on, down);
+                Logs.Append(Logs.Speed, "time,network,download,upload,unit,internet_ms,ip,city,country,provider",
+                    Logs.Now + "," + Logs.Csv(on) + "," + Units.Value(down) + "," + Units.Value(up) + "," + Units.Name + ","
+                    + (Engine.Internet < 0 ? "" : Engine.Internet.ToString()) + ","
                     + Cfg.Str("locIp") + "," + Logs.Csv(Cfg.Str("locCity")) + "," + Logs.Csv(Cfg.Str("locCountry")) + "," + Logs.Csv(Cfg.Str("locIsp")));
-                return "Download " + d + " Mbps · Upload " + p + " Mbps";
+                return "Download " + Units.Value(down) + " " + Units.Name + " · Upload " + Units.Value(up) + " " + Units.Name;
             }
             catch (Exception e)
             {
+                Cfg.Set("down", "failed");
+                Cfg.Set("up", "failed");
+                Cfg.Set("speedAt", Logs.Now);
                 Logs.Event("error", Engine.Network, "speed test: " + e.Message);
                 return "Speed test failed: " + e.Message;
             }

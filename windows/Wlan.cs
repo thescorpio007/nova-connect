@@ -16,6 +16,7 @@ namespace NovaConnect
         [DllImport("wlanapi.dll")] static extern int WlanGetProfileList(IntPtr handle, ref Guid iface, IntPtr reserved, out IntPtr list);
         [DllImport("wlanapi.dll")] static extern int WlanScan(IntPtr handle, ref Guid iface, IntPtr ssid, IntPtr ie, IntPtr reserved);
         [DllImport("wlanapi.dll")] static extern int WlanQueryInterface(IntPtr handle, ref Guid iface, int opcode, IntPtr reserved, out int size, out IntPtr data, IntPtr valueType);
+        [DllImport("wlanapi.dll")] static extern int WlanDisconnect(IntPtr handle, ref Guid iface, IntPtr reserved);
         [DllImport("wlanapi.dll")] static extern int WlanConnect(IntPtr handle, ref Guid iface, ref ConnectionParameters p, IntPtr reserved);
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -72,8 +73,8 @@ namespace NovaConnect
             public int Flags;
         }
 
-        public sealed class Network { public string Profile; public int Signal; public bool Visible; }
-        public sealed class Current { public string Profile = ""; public int Signal = -1; public bool Connected; }
+        public sealed class Network { public string Profile; public int Signal; public bool Visible; public bool Open; }
+        public sealed class Current { public string Profile = ""; public string Mac = ""; public int Signal = -1; public bool Connected; public bool Open; }
 
         static IntPtr handle;
         public static string LastError = "";
@@ -130,6 +131,13 @@ namespace NovaConnect
                 c.Connected = Marshal.ReadInt32(p) == 1;
                 c.Profile = Marshal.PtrToStringUni(IntPtr.Add(p, 8));
                 c.Signal = Marshal.ReadInt32(p, 8 + 512 + 36 + 4 + 8 + 4 + 4);
+                if (c.Connected)
+                {
+                    var mac = new byte[6];
+                    Marshal.Copy(IntPtr.Add(p, 560), mac, 0, 6);
+                    c.Mac = BitConverter.ToString(mac).Replace('-', ':');
+                    c.Open = Marshal.ReadInt32(p, 588) == 0;     // security attributes: not enabled
+                }
                 return c;
             }
             finally { WlanFreeMemory(p); }
@@ -167,7 +175,11 @@ namespace NovaConnect
                     var a = (Available)Marshal.PtrToStructure(IntPtr.Add(p, 8 + i * size), typeof(Available));
                     var name = string.IsNullOrEmpty(a.ProfileName) ? a.Ssid.ToString() : a.ProfileName;
                     foreach (var s in list)
-                        if (s.Profile == name && a.SignalQuality >= s.Signal) { s.Signal = a.SignalQuality; s.Visible = true; }
+                        if (s.Profile == name)
+                        {
+                            if (a.Security == 0) s.Open = true;
+                            if (a.SignalQuality >= s.Signal) { s.Signal = a.SignalQuality; s.Visible = true; }
+                        }
                 }
             }
             finally { WlanFreeMemory(p); }
@@ -178,6 +190,12 @@ namespace NovaConnect
         {
             Guid id;
             if (Interface(out id)) Denied(WlanScan(handle, ref id, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero));
+        }
+
+        public static void Disconnect()
+        {
+            Guid id;
+            if (Interface(out id)) Denied(WlanDisconnect(handle, ref id, IntPtr.Zero));
         }
 
         public static bool Connect(string profile)

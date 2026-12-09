@@ -50,13 +50,29 @@ final class Lamp {
         } else b = new Notification.Builder(c);
         PendingIntent open = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT);
         b.setSmallIcon(R.drawable.stat).setLargeIcon(circle(color(s.level)))
-            .setContentTitle(s.title + (s.network.isEmpty() ? "" : ": " + s.network))
+            .setContentTitle(s.title + (s.network.isEmpty() ? "" : ": " + s.network) + (s.network.isEmpty() && s.rssi > -127 ? " (name hidden: allow Location)" : ""))
             .setContentText("Router " + MonitorService.ms(s.ping) + " · Internet " + MonitorService.ms(s.net) + (Net.vpnOn(c) ? " · VPN on" : ""))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true);
-        b.addAction(new Notification.Action.Builder(0, "TEST NOW", service(c, "test", 4)).build());
+        if (!s.openAsk.isEmpty()) b.addAction(new Notification.Action.Builder(0, "STAY ON IT", service(c, "stay", 5)).build());
+        else if (s.roamAsk) b.addAction(new Notification.Action.Builder(0, "USE DATA", service(c, "usedata", 6)).build());
+        else b.addAction(new Notification.Action.Builder(0, "TEST NOW", service(c, "test", 4)).build());
         b.addAction(new Notification.Action.Builder(0, "SWITCH", service(c, "switch", 2)).build());
         b.addAction(new Notification.Action.Builder(0, "OPEN", open).build());
         return b.build();
+    }
+
+    /** A question that needs one tap. */
+    static void ask(Context c, int id, String title, String text, String label, String action) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new NotificationChannel("update", "Updates and requests", NotificationManager.IMPORTANCE_HIGH));
+            b = new Notification.Builder(c, "update");
+        } else b = new Notification.Builder(c);
+        PendingIntent open = PendingIntent.getActivity(c, id, new Intent(c, MainActivity.class).putExtra("page", "home"), PendingIntent.FLAG_UPDATE_CURRENT);
+        b.setSmallIcon(R.drawable.stat).setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true)
+            .addAction(new Notification.Action.Builder(0, label, service(c, action, id + 40)).build());
+        nm.notify(id, b.build());
     }
 
     static void update(Context c) {
@@ -123,7 +139,9 @@ final class Lamp {
         g.setShape(GradientDrawable.OVAL);
         g.setColor(color(MonitorService.S.level));
         dot.setBackground(g);
-        label.setText(MonitorService.S.level == MonitorService.OK
-            ? (MonitorService.S.net >= 0 ? MonitorService.S.net + " ms" : "OK") : MonitorService.S.title);
+        String name = MonitorService.S.onData ? "Mobile data" : MonitorService.S.network;
+        String state = MonitorService.S.level == MonitorService.OK
+            ? (MonitorService.S.net >= 0 ? MonitorService.S.net + " ms" : "OK") : MonitorService.S.title;
+        label.setText(name.isEmpty() || name.equals(state) ? state : name + " · " + state);
     }
 }

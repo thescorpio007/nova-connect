@@ -9,6 +9,10 @@ import android.net.wifi.ScanResult;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.provider.Settings;
+import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.*;
@@ -20,9 +24,15 @@ final class Net {
     static ConnectivityManager cm(Context c) { return (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE); }
 
     static String clean(String ssid) {
-        if (ssid == null || ssid.equals("<unknown ssid>")) return "";
+        if (ssid == null || ssid.equals("<unknown ssid>") || ssid.equals("0x")) return "";
         if (ssid.length() >= 2 && ssid.startsWith("\"") && ssid.endsWith("\"")) return ssid.substring(1, ssid.length() - 1);
         return ssid;
+    }
+
+    /** The access point's address, or empty when Android hides it. */
+    static String mac(WifiInfo i) {
+        String m = i == null ? null : i.getBSSID();
+        return m == null || m.equals("02:00:00:00:00:00") || m.equals("00:00:00:00:00:00") ? "" : m.toUpperCase(Locale.US);
     }
 
     static Network network(Context c, int transport) {
@@ -33,20 +43,49 @@ final class Net {
         return null;
     }
 
-    static boolean vpnOn(Context c) { return network(c, NetworkCapabilities.TRANSPORT_VPN) != null; }
-
-    static boolean wifiConnected(Context c) {
-        Network n = network(c, NetworkCapabilities.TRANSPORT_WIFI);
+    private static boolean up(Context c, int transport) {
+        Network n = network(c, transport);
         if (n == null) return false;
         NetworkInfo i = cm(c).getNetworkInfo(n);
         return i != null && i.isConnected();
     }
 
-    static boolean wired(Context c) {
-        Network n = network(c, NetworkCapabilities.TRANSPORT_ETHERNET);
-        if (n == null) return false;
-        NetworkInfo i = cm(c).getNetworkInfo(n);
-        return i != null && i.isConnected();
+    static boolean vpnOn(Context c) { return network(c, NetworkCapabilities.TRANSPORT_VPN) != null; }
+    static boolean wifiConnected(Context c) { return up(c, NetworkCapabilities.TRANSPORT_WIFI); }
+    static boolean wired(Context c) { return up(c, NetworkCapabilities.TRANSPORT_ETHERNET); }
+    static boolean cellularUp(Context c) { return up(c, NetworkCapabilities.TRANSPORT_CELLULAR); }
+
+    /** The telephony service of the SIM that carries data (matters with two SIMs). */
+    private static TelephonyManager dataSim(Context c) {
+        TelephonyManager t = (TelephonyManager) c.getSystemService(Context.TELEPHONY_SERVICE);
+        if (t != null && Build.VERSION.SDK_INT >= 24) {
+            int id = SubscriptionManager.getDefaultDataSubscriptionId();
+            if (id >= 0) return t.createForSubscriptionId(id);
+        }
+        return t;
+    }
+
+    /** True when this device has a SIM and mobile data is switched on. */
+    static boolean dataAvailable(Context c) {
+        try {
+            TelephonyManager t = dataSim(c);
+            if (t == null || t.getSimState() != TelephonyManager.SIM_STATE_READY) return false;
+            if (Build.VERSION.SDK_INT >= 26) {
+                try { return t.isDataEnabled(); } catch (SecurityException ignored) { }
+            }
+            return Settings.Global.getInt(c.getContentResolver(), "mobile_data", 1) != 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean roaming(Context c) {
+        try {
+            TelephonyManager t = dataSim(c);
+            return t != null && t.isNetworkRoaming();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     static String gateway(Context c) {
@@ -73,7 +112,7 @@ final class Net {
 
     private static final String[] PROBES = {"https://www.google.com/generate_204", "https://cp.cloudflare.com/generate_204"};
 
-    /** Real internet test (through the VPN when one is on, otherwise through Wi-Fi only). Returns ms or -1. */
+    /** Real internet test (through the VPN when one is on, otherwise through Wi-Fi when there is one). Returns ms or -1. */
     static int internet(Context c) {
         for (String u : PROBES) {
             try {
@@ -81,8 +120,8 @@ final class Net {
                 Network n = vpnOn(c) ? null : network(c, NetworkCapabilities.TRANSPORT_WIFI);
                 URL url = new URL(u);
                 HttpURLConnection h = (HttpURLConnection) (n == null ? url.openConnection() : n.openConnection(url));
-                h.setConnectTimeout(2500);
-                h.setReadTimeout(2500);
+                h.setConnectTimeout(3000);
+                h.setReadTimeout(3000);
                 h.setUseCaches(false);
                 h.setInstanceFollowRedirects(false);
                 h.setRequestProperty("Connection", "close");
@@ -121,7 +160,36 @@ final class Net {
     static WifiInfo info(Context c) { return wifi(c).getConnectionInfo(); }
 
     static final class Saved {
-        int id; String ssid; boolean visible; int rssi = -127; boolean fast;
+        int id; String ssid; boolean visible, fast, open; int rssi = -127; String mac = "";
+    }
+
+    /** No password (or only opportunistic encryption, which does not prove who the network is). */
+    private static boolean openScan(String caps) {
+        if (caps == null) return false;
+        if (caps.contains("OWE")) return true;
+        return !(caps.contains("WPA") || caps.contains("RSN") || caps.contains("WEP") || caps.contains("PSK")
+            || caps.contains("EAP") || caps.contains("SAE") || caps.contains("CERT"));
+    }
+
+    private static boolean openConfig(WifiConfiguration w) {
+        if (w.allowedKeyManagement.get(9 /* OWE */)) return true;
+        if (!w.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.NONE)) return false;
+        if (w.wepKeys != null) for (String k : w.wepKeys) if (k != null && !k.isEmpty()) return false;
+        return true;
+    }
+
+    /** True when the network in use has no password. */
+    static boolean currentOpen(Context c, WifiInfo i) {
+        try {
+            String bssid = i.getBSSID();
+            List<ScanResult> scan = wifi(c).getScanResults();
+            if (scan != null && bssid != null) for (ScanResult r : scan)
+                if (bssid.equalsIgnoreCase(r.BSSID)) return openScan(r.capabilities);
+            List<WifiConfiguration> conf = wifi(c).getConfiguredNetworks();
+            if (conf != null) for (WifiConfiguration w : conf)
+                if (w.networkId == i.getNetworkId()) return openConfig(w);
+        } catch (SecurityException ignored) { }
+        return false;
     }
 
     /** The networks saved on this device, with signal strength for those in range. */
@@ -137,17 +205,19 @@ final class Net {
                 s.id = w.networkId;
                 s.ssid = clean(w.SSID);
                 if (s.ssid.isEmpty() || !done.add(s.ssid)) continue;
+                s.open = openConfig(w);
                 if (scan != null) for (ScanResult r : scan)
-                    if (s.ssid.equals(r.SSID) && r.level > s.rssi) { s.rssi = r.level; s.visible = true; s.fast = r.frequency > 4000; }
+                    if (s.ssid.equals(r.SSID) && r.level > s.rssi) { s.rssi = r.level; s.visible = true; s.fast = r.frequency > 4000; s.mac = r.BSSID.toUpperCase(Locale.US); }
                 out.add(s);
             }
         } catch (SecurityException ignored) { }
         return out;
     }
 
-    /** Connects to a saved network and leaves all the other saved networks usable afterwards. */
+    /** Connects to a saved network and leaves the other protected saved networks usable afterwards. */
     static boolean connect(Context c, int id, String ssid, int waitMs) {
         WifiManager w = wifi(c);
+        HashSet<Integer> leave = keepOff(c);
         w.disconnect();
         boolean asked = w.enableNetwork(id, true);
         w.reconnect();
@@ -158,15 +228,29 @@ final class Net {
             WifiInfo i = w.getConnectionInfo();
             if (i != null && ssid.equals(clean(i.getSSID())) && i.getIpAddress() != 0 && wifiConnected(c)) { ok = true; break; }
         }
-        reenableAll(c);
+        reenable(c, leave);
         return ok;
     }
 
-    static void reenableAll(Context c) {
+    /** Networks that must not be switched back on: open ones, "Never" ones and those already switched off. */
+    private static HashSet<Integer> keepOff(Context c) {
+        HashSet<Integer> out = new HashSet<>();
+        try {
+            List<String> never = Arrays.asList(P.str(c, "never", "").split("\n"));
+            List<WifiConfiguration> conf = wifi(c).getConfiguredNetworks();
+            if (conf != null) for (WifiConfiguration x : conf)
+                if (openConfig(x) || never.contains(clean(x.SSID)) || (x.status == WifiConfiguration.Status.DISABLED && !P.on(c, "switching", false))) out.add(x.networkId);
+        } catch (SecurityException ignored) { }
+        P.set(c, "switching", true);
+        return out;
+    }
+
+    private static void reenable(Context c, HashSet<Integer> leave) {
         try {
             List<WifiConfiguration> conf = wifi(c).getConfiguredNetworks();
-            if (conf != null) for (WifiConfiguration x : conf) wifi(c).enableNetwork(x.networkId, false);
+            if (conf != null) for (WifiConfiguration x : conf) if (!leave.contains(x.networkId)) wifi(c).enableNetwork(x.networkId, false);
         } catch (SecurityException ignored) { }
+        P.set(c, "switching", false);
     }
 
     static void sleep(long ms) {

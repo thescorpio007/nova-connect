@@ -248,9 +248,11 @@ public class MainActivity extends Activity {
         t.setOrientation(LinearLayout.VERTICAL);
         t.setPadding(dp(18), 0, 0, 0);
         TextView title = text("", 26, GREY, true);
-        TextView name = text("", 17, GREY, false);
+        TextView name = text("", 24, 0xFF040D12, true);
+        TextView mac = text("", 14, SOFT, false);
         t.addView(title);
         t.addView(name);
+        t.addView(mac);
         r.addView(t);
         add(r);
         Runnable paint = () -> {
@@ -260,15 +262,27 @@ public class MainActivity extends Activity {
             dot.setBackground(g);
             title.setText(MonitorService.S.title.toUpperCase(Locale.US));
             title.setTextColor(Lamp.color(MonitorService.S.level));
-            name.setText(MonitorService.S.network);
+            MonitorService.State st = MonitorService.S;
+            name.setText(st.onData ? "Mobile data" : !st.network.isEmpty() ? st.network : st.rssi > -127 ? "Name hidden: allow Location" : "");
+            mac.setText(st.mac.isEmpty() ? "" : "Router MAC  " + st.mac);
         };
         paint.run();
         live.add(paint);
+        String asked = MonitorService.S.openAsk + MonitorService.S.roamAsk;
+        live.add(() -> { if (!asked.equals(MonitorService.S.openAsk + MonitorService.S.roamAsk)) ui.post(this::render); });
+        if (!MonitorService.S.openAsk.isEmpty()) {
+            note("Nova left " + MonitorService.S.openAsk + " because it has no password.");
+            wide(button("Stay on " + MonitorService.S.openAsk, false, () -> service("stay")), 8);
+        }
+        if (MonitorService.S.roamAsk) {
+            note("No Wi-Fi internet. Mobile data is roaming and may cost money.");
+            wide(button("Use mobile data", false, () -> service("usedata")), 8);
+        }
         watch("Router answer", () -> MonitorService.ms(MonitorService.S.ping));
         watch("Internet answer", () -> MonitorService.ms(MonitorService.S.net));
         watch("Signal", () -> MonitorService.S.rssi > -127 ? MonitorService.S.rssi + " dBm" : "-");
-        watch("Traffic now", () -> (MonitorService.S.rate / 1024) + " KB/s");
-        row("Download", P.str(this, "down", "-") + " Mbps", null, null);
+        watch("Traffic now", () -> Units.traffic(this, MonitorService.S.rate));
+        watch("Download", () -> Units.stored(this, P.str(this, "down", "-")));
         watch("Last switch", () -> MonitorService.S.lastSwitch);
         watch("VPN", () -> Net.vpnOn(this) ? "On" : "Off");
         savedList();
@@ -281,7 +295,7 @@ public class MainActivity extends Activity {
     }
 
     private void savedList() {
-        sec("SAVED NETWORKS, BEST FIRST");
+        sec("SAVED NETWORKS, " + (Rank.myOrder(this) ? "IN MY ORDER" : "BEST PERFORMANCE FIRST"));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         add(box);
@@ -294,9 +308,8 @@ public class MainActivity extends Activity {
             ArrayList<String[]> rows = new ArrayList<>();
             ArrayList<Integer> colors = new ArrayList<>();
             for (Net.Saved s : all) {
-                if (rows.size() >= 5) break;
                 boolean use = s.ssid.equals(MonitorService.S.network);
-                String state = use ? "In use" : never.contains(s.ssid) ? "Never" : !s.visible ? "Out of range" : s.rssi < -75 ? "Weak" : "Ready";
+                String state = use ? "In use" : s.open ? "Open: not used" : never.contains(s.ssid) ? "Never" : !s.visible ? "Out of range" : s.rssi < -75 ? "Weak" : "Ready";
                 rows.add(new String[]{(rows.size() + 1) + "  " + s.ssid, state});
                 colors.add(use ? Lamp.color(MonitorService.S.level) : state.equals("Ready") ? 0xFF1E7A46 : state.equals("Weak") ? 0xFFD08000 : 0xFF808285);
             }
@@ -324,17 +337,12 @@ public class MainActivity extends Activity {
         };
         fill.run();
         live.add(fill);
+        wide(button("Change priority", false, () -> go("networks")), 8);
     }
 
-    /** Your choices first, then the strongest signal. */
     private List<Net.Saved> ranked() {
         List<Net.Saved> all = Net.saved(this);
-        List<String> order = list("order");
-        Collections.sort(all, (a, b) -> {
-            int x = order.indexOf(a.ssid), y = order.indexOf(b.ssid);
-            if (x != y) return (x < 0 ? 99 : x) - (y < 0 ? 99 : y);
-            return b.rssi - a.rssi;
-        });
+        Rank.sort(this, all);
         return all;
     }
 
@@ -393,7 +401,8 @@ public class MainActivity extends Activity {
             row("1.1  All permissions", allGood() ? "All allowed" : "Missing some", null, () -> go("permissions"));
         }
         if (section(2, "Networks and priority")) {
-            row("2.1  Saved networks", String.valueOf(Net.saved(this).size()), null, () -> go("networks"));
+            row("2.1  Saved networks and priority", String.valueOf(Net.saved(this).size()), null, () -> go("networks"));
+            choose("2.2  Choose the network by", "mode", 0, new int[]{0, 1}, new String[]{"Best performance", "My order"});
         }
         if (section(3, "Fast switching")) {
             choose("3.1  Check router every", "checkMs", 500, new int[]{500, 1000, 2000}, new String[]{"0.5 s", "1 s", "2 s"});
@@ -401,6 +410,8 @@ public class MainActivity extends Activity {
             choose("3.3  Hold before leaving a weak network", "holdS", 60, new int[]{30, 60, 180}, new String[]{"30 s", "60 s", "3 min"});
             toggle("3.4  Move when signal is weak", "weakSwitch", true);
             toggle("3.5  Prepare backup when signal is low", "prepare", true);
+            toggle("3.6  Mobile data when no Wi-Fi works", "useData", true);
+            toggle("3.7  Save battery when idle", "batterySave", true);
         }
         if (section(4, "Internet speed and location")) {
             row("4.1  Speed and location", "Open", null, () -> go("speed"));
@@ -408,6 +419,7 @@ public class MainActivity extends Activity {
             choose("4.3  Data limit per test", "dataMb", 25, new int[]{10, 25, 50}, new String[]{"10 MB", "25 MB", "50 MB"});
             toggle("4.4  Show city and provider", "showPlace", true);
             toggle("4.5  Warn if location changes", "warnPlace", true);
+            choose("4.6  Show speed in", "unit", 0, new int[]{0, 1, 2}, new String[]{"MB/s", "KB/s", "Mbps"});
         }
         if (section(5, "Status lamp and notification")) {
             row("5.1  Permanent notification", "Always on", "Android requires it while watching", null);
@@ -547,33 +559,62 @@ public class MainActivity extends Activity {
 
     private void networks() {
         head("02.1", "NETWORKS");
-        note("Tap a network to change its use: Normal, 1st choice, or Never. Newer first choices move to the top.");
+        boolean mine = Rank.myOrder(this);
+        choose("Choose the network by", "mode", 0, new int[]{0, 1}, new String[]{"Best performance", "My order"});
+        note(mine ? "Use the arrows to set your order. Nova returns to a higher one after it has been in range for a minute."
+            : "Nova picks by signal and what it measured on each network before. Choose \"My order\" to set the priority yourself.");
         List<Net.Saved> all = ranked();
         List<String> order = list("order"), never = list("never");
+        if (mine && !all.isEmpty()) {     // every saved network gets a number the first time
+            ArrayList<String> names = new ArrayList<>();
+            for (Net.Saved s : all) names.add(s.ssid);
+            boolean added = order.retainAll(names);
+            for (Net.Saved s : all) if (!s.open && !order.contains(s.ssid)) { order.add(s.ssid); added = true; }
+            if (added) P.set(this, "order", android.text.TextUtils.join("\n", order));
+        }
+        int n = 0;
         for (Net.Saved s : all) {
-            int p = order.indexOf(s.ssid);
-            String use = never.contains(s.ssid) ? "Never" : p >= 0 ? "Choice " + (p + 1) : "Normal";
-            String sub = s.ssid.equals(MonitorService.S.network) ? "In use" : s.visible ? "In range, " + s.rssi + " dBm" : "Out of range";
-            row(s.ssid, use, sub, () -> {
-                if (never.contains(s.ssid)) never.remove(s.ssid);
-                else if (order.contains(s.ssid)) { order.remove(s.ssid); never.add(s.ssid); }
-                else order.add(0, s.ssid);
-                P.set(this, "order", android.text.TextUtils.join("\n", order));
+            n++;
+            boolean off = never.contains(s.ssid);
+            String sub = s.open ? "Open, no password: Nova never connects to it"
+                : (s.ssid.equals(MonitorService.S.network) ? "In use" : s.visible ? "In range, " + s.rssi + " dBm" : "Out of range")
+                + (Rank.latency(this, s.ssid) > 0 ? ", usual delay " + Rank.latency(this, s.ssid) + " ms" : "");
+            row(n + "  " + s.ssid, s.open ? "Blocked" : off ? "Never" : "Allowed", sub, s.open ? null : () -> {
+                if (!never.remove(s.ssid)) never.add(s.ssid);
                 P.set(this, "never", android.text.TextUtils.join("\n", never));
                 render();
             });
+            if (mine && !s.open) arrows(order, s.ssid);
         }
-        if (all.isEmpty()) note("No saved networks can be read. Check Permissions: precise location and location switched on.");
+        if (all.isEmpty()) note("No saved networks can be read. Check Permissions: precise location, all the time, and Location switched on.");
         wide(button("Scan again", false, () -> { try { Net.wifi(this).startScan(); } catch (Exception ignored) { } ui.postDelayed(this::render, 3000); }), 14);
         wide(button("Back", false, () -> go("settings")), 10);
+    }
+
+    private void arrows(List<String> order, String ssid) {
+        LinearLayout r = new LinearLayout(this);
+        for (int step : new int[]{-1, 1}) {
+            TextView b = button(step < 0 ? "▲ Up" : "▼ Down", false, () -> {
+                int i = order.indexOf(ssid), j = i + step;
+                if (i < 0 || j < 0 || j >= order.size()) return;
+                Collections.swap(order, i, j);
+                P.set(this, "order", android.text.TextUtils.join("\n", order));
+                render();
+            });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+            p.setMargins(dp(2), dp(4), dp(2), dp(8));
+            r.addView(b, p);
+        }
+        add(r);
     }
 
     // ------------------------------------------------------------ speed
     private void speed() {
         head("04", "SPEED AND LOCATION");
         sec("4.1  INTERNET SPEED");
-        row("Download", P.str(this, "down", "-") + " Mbps", null, null);
-        row("Upload", P.str(this, "up", "-") + " Mbps", null, null);
+        row("Download", Units.stored(this, P.str(this, "down", "-")), null, null);
+        row("Upload", Units.stored(this, P.str(this, "up", "-")), null, null);
+        choose("Show speed in", "unit", 0, new int[]{0, 1, 2}, new String[]{"MB/s", "KB/s", "Mbps"});
         row("Tested", P.str(this, "speedAt", "never"), null, null);
         watch("Internet delay", () -> MonitorService.ms(MonitorService.S.net));
         watch("Delay variation", () -> Net.variation());

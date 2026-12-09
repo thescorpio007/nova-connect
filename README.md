@@ -10,6 +10,9 @@ Open the latest release in **Chrome**: https://github.com/thescorpio007/nova-con
 * Windows 10 and 11: the `-setup.exe`. Windows 11 needs Location on and "Let desktop apps access your location".
 
 The app only uses networks already saved on the device. It never reads or stores Wi-Fi passwords.
+It never connects to a network without a password; if the device lands on one, Nova leaves it and asks.
+Android needs Location on to see network names. On Android phones, when no saved Wi-Fi works, Nova lets go of Wi-Fi so
+mobile data is used (it asks first when roaming).
 
 ## History
 Android: `Download/NovaConnect`. Windows: `Documents\NovaConnect`. Plain CSV and text files; the app never deletes them.
