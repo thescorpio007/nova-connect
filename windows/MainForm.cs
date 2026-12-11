@@ -58,6 +58,7 @@ namespace NovaConnect
         int ticks;
         bool quitting;
         int notified;
+        DateTime notifiedAt;
         int balloonPage = 7;
         string homeNetwork = "";
 
@@ -180,11 +181,13 @@ namespace NovaConnect
             tray.Icon = icons[l];
             var tip = Engine.Title + (Engine.Network.Length > 0 ? ": " + Engine.Network : "") + " · " + Engine.Ms(Engine.Internet);
             tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-            if (Updater.Ready != null && notified != Cfg.Num("updBuild", 0))
+            // remind every hour until it is installed
+            if (Updater.Ready != null && (notified != Cfg.Num("updBuild", 0) || (DateTime.UtcNow - notifiedAt).TotalHours >= 1))
             {
                 notified = Cfg.Num("updBuild", 0);
+                notifiedAt = DateTime.UtcNow;
                 balloonPage = 7;
-                tray.ShowBalloonTip(8000, "Nova Connect build " + notified + " is ready", "Click to install", ToolTipIcon.Info);
+                tray.ShowBalloonTip(8000, "Nova Connect build " + notified + " is ready", "Downloaded and checked. Click to install.", ToolTipIcon.Info);
             }
             if (Speed.Warning != null)
             {
@@ -532,7 +535,7 @@ namespace NovaConnect
                 case 7:
                     Watch("This build", () => App.Build.ToString());
                     Watch("Status", () => Updater.Status);
-                    Text_("Checked once a day. Each download is verified (signed checksum, SHA-256) before it can be installed.", 10, false, Grey);
+                    Text_("Checked every hour, with a reminder every hour until installed. Each download is verified (signed checksum, SHA-256) before it can be installed.", 10, false, Grey);
                     if (Updater.Ready != null) Button_("Install build " + Cfg.Num("updBuild", 0), () => { if (Updater.Install()) { Keep.Hold(TimeSpan.FromMinutes(3)); Combiner.Shutdown(); quitting = true; tray.Visible = false; Context.ExitThread(); } }, true);
                     Button check = null;
                     check = Button_("Check now", () => Background_(check, Updater.Check));

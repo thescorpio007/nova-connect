@@ -15,7 +15,7 @@ namespace NovaConnect
     /// <summary>Updates from GitHub Releases: the checksum file must be signed with our key and the installer must match it.</summary>
     static class Updater
     {
-        const string Api = "https://api.github.com/repos/thescorpio007/nova-connect/releases?per_page=20";
+        const string Api = "https://api.github.com/repos/thescorpio007/nova-connect/releases/latest";
         static int busy;
         public static string Status { get { return Cfg.Str("updStatus", "Not checked yet"); } }
 
@@ -30,7 +30,7 @@ namespace NovaConnect
 
         public static void Maybe()
         {
-            if (DateTime.UtcNow.Ticks - Cfg.Long("updAt") < TimeSpan.FromDays(1).Ticks) return;
+            if (DateTime.UtcNow.Ticks - Cfg.Long("updAt") < TimeSpan.TicksPerHour) return;
             Cfg.Set("updAt", DateTime.UtcNow.Ticks);
             ThreadPool.QueueUserWorkItem(_ => Check());
         }
@@ -65,19 +65,20 @@ namespace NovaConnect
             if (Interlocked.Exchange(ref busy, 1) == 1) return "Already checking";
             try
             {
-                var rel = (object[])new JavaScriptSerializer { MaxJsonLength = 20000000 }.DeserializeObject(Encoding.UTF8.GetString(Get(Api)));
+                // only the newest release: a small answer, as this is asked every hour
+                var r = (Dictionary<string, object>)new JavaScriptSerializer { MaxJsonLength = 20000000 }.DeserializeObject(Encoding.UTF8.GetString(Get(Api)));
                 int best = 0;
                 string exe = null, name = null, sums = null, sig = null;
-                foreach (Dictionary<string, object> r in rel)
+                var tag = (string)r["tag_name"];
+                int number;
+                if (tag.StartsWith("build-") && int.TryParse(tag.Substring(6), out number))
                 {
-                    var tag = (string)r["tag_name"];
-                    if ((bool)r["draft"] || (bool)r["prerelease"] || !tag.StartsWith("build-")) continue;
-                    int b;
-                    if (!int.TryParse(tag.Substring(6), out b) || b <= best) continue;
                     var urls = ((IEnumerable)r["assets"]).Cast<Dictionary<string, object>>().ToDictionary(a => (string)a["name"], a => (string)a["browser_download_url"]);
                     var n = urls.Keys.FirstOrDefault(k => k.EndsWith(".exe"));
-                    if (n == null || !urls.ContainsKey("SHA256SUMS.txt") || !urls.ContainsKey("SHA256SUMS.sig")) continue;
-                    best = b; name = n; exe = urls[n]; sums = urls["SHA256SUMS.txt"]; sig = urls["SHA256SUMS.sig"];
+                    if (n != null && urls.ContainsKey("SHA256SUMS.txt") && urls.ContainsKey("SHA256SUMS.sig"))
+                    {
+                        best = number; name = n; exe = urls[n]; sums = urls["SHA256SUMS.txt"]; sig = urls["SHA256SUMS.sig"];
+                    }
                 }
                 if (best <= App.Build) return Say("Up to date (build " + App.Build + ")");
                 if (Ready != null && Cfg.Num("updBuild", 0) == best) return Say("Build " + best + " is ready to install");

@@ -48,7 +48,15 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); route(i); render(); }
-    private void route(Intent i) { if (i != null && i.getStringExtra("page") != null) page = i.getStringExtra("page"); }
+    private void route(Intent i) {
+        if (i == null) return;
+        if (i.getStringExtra("page") != null) page = i.getStringExtra("page");
+        if (i.getBooleanExtra("install", false)) {          // the Install button on the update notification
+            i.removeExtra("install");
+            ((android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(20);
+            ui.post(() -> toast(Updater.install(this)));
+        }
+    }
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("page", page); b.putInt("open", open); }
     @Override protected void onResume() { super.onResume(); front = true; render(); ui.post(tick); Updater.maybe(this); guide(); }
     @Override protected void onPause() { super.onPause(); front = false; ui.removeCallbacks(tick); ui.removeCallbacks(nextStep); }
@@ -743,7 +751,7 @@ public class MainActivity extends Activity {
         head("08", "UPDATES");
         row("This build", String.valueOf(Updater.current(this)), null, null);
         row("Status", P.str(this, "updStatus", "Not checked yet"), null, null);
-        note("Checked once a day. Each download is verified (signed checksum, SHA-256) before it can be installed.");
+        note("Checked every hour, with a reminder every hour until installed. Each download is verified (signed checksum, SHA-256) before it can be installed.");
         if (Updater.ready(this) != null) wide(button("Install build " + P.num(this, "updBuild", 0), true, () -> toast(Updater.install(this))), 14);
         wide(button("Check now", false, () -> background("Checking GitHub", () -> Updater.check(getApplicationContext()))), 10);
         wide(button("Back", false, () -> go("settings")), 10);

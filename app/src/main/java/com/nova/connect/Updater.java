@@ -39,8 +39,13 @@ final class Updater {
         return P.num(c, "updBuild", 0) > current(c) && f.exists() ? f : null;
     }
 
+    private static final long HOUR = 3600_000L;
+
+    /** Checks every hour, and reminds every hour while a downloaded update is not installed. */
     static void maybe(Context c) {
-        if (System.currentTimeMillis() - P.time(c, "updAt") < 24 * 3600_000L) return;
+        long now = System.currentTimeMillis();
+        if (ready(c) != null && now - P.time(c, "updTold") >= HOUR) tell(c, P.num(c, "updBuild", 0));
+        if (now - P.time(c, "updAt") < HOUR) return;
         Context app = c.getApplicationContext();
         new Thread(() -> check(app)).start();
     }
@@ -95,16 +100,12 @@ final class Updater {
         if (!busy.compareAndSet(false, true)) return "Already checking";
         try {
             P.sp(c).edit().putLong("updAt", System.currentTimeMillis()).apply();
-            JSONArray rel = new JSONArray(new String(get("https://api.github.com/repos/" + REPO + "/releases?per_page=20"), "UTF-8"));
+            // only the newest release: a small answer, as this is asked every hour
+            JSONObject r = new JSONObject(new String(get("https://api.github.com/repos/" + REPO + "/releases/latest"), "UTF-8"));
             int best = 0;
             String apkUrl = null, apkName = null, sumUrl = null, sigUrl = null;
-            for (int i = 0; i < rel.length(); i++) {
-                JSONObject r = rel.getJSONObject(i);
-                String tag = r.optString("tag_name");
-                if (r.optBoolean("draft") || r.optBoolean("prerelease") || !tag.startsWith("build-")) continue;
-                int b;
-                try { b = Integer.parseInt(tag.substring(6)); } catch (NumberFormatException e) { continue; }
-                if (b <= best) continue;
+            String tag = r.optString("tag_name");
+            if (tag.startsWith("build-")) {
                 String au = null, an = null, su = null, gu = null;
                 JSONArray a = r.getJSONArray("assets");
                 for (int k = 0; k < a.length(); k++) {
@@ -113,8 +114,10 @@ final class Updater {
                     if (n.equals("SHA256SUMS.txt")) su = u;
                     if (n.equals("SHA256SUMS.sig")) gu = u;
                 }
-                if (au == null || su == null || gu == null) continue;
-                best = b; apkUrl = au; apkName = an; sumUrl = su; sigUrl = gu;
+                if (au != null && su != null && gu != null) {
+                    try { best = Integer.parseInt(tag.substring(6)); } catch (NumberFormatException ignored) { }
+                    apkUrl = au; apkName = an; sumUrl = su; sigUrl = gu;
+                }
             }
             if (best <= current(c)) return status(c, "Up to date (build " + current(c) + ")");
             if (ready(c) != null && P.num(c, "updBuild", 0) == best) return status(c, "Build " + best + " is ready to install");
@@ -154,11 +157,21 @@ final class Updater {
     }
 
     private static void tell(Context c, int build) {
-        note(c, 20, "Nova Connect build " + build + " is ready", "Tap to install", "update");
+        P.sp(c).edit().putLong("updTold", System.currentTimeMillis()).apply();
+        PendingIntent install = PendingIntent.getActivity(c, 1020,
+            new Intent(c, MainActivity.class).putExtra("page", "update").putExtra("install", true), PendingIntent.FLAG_UPDATE_CURRENT);
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.notify(20, builder(c, 20, "Nova Connect build " + build + " is ready", "Downloaded and checked. Tap Install.", "update")
+            .addAction(R.drawable.stat, "Install", install).build());
     }
 
     /** A one-off notification that opens the given page. */
     static void note(Context c, int id, String title, String text, String page) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.notify(id, builder(c, id, title, text, page).build());
+    }
+
+    private static Notification.Builder builder(Context c, int id, String title, String text, String page) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
@@ -166,7 +179,7 @@ final class Updater {
             b = new Notification.Builder(c, "update");
         } else b = new Notification.Builder(c);
         PendingIntent open = PendingIntent.getActivity(c, id, new Intent(c, MainActivity.class).putExtra("page", page), PendingIntent.FLAG_UPDATE_CURRENT);
-        nm.notify(id, b.setSmallIcon(R.drawable.stat).setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build());
+        return b.setSmallIcon(R.drawable.stat).setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true);
     }
 
     static String install(Activity a) {
