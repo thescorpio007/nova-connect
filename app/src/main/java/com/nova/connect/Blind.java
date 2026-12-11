@@ -35,7 +35,7 @@ final class Blind {
     static void remember(Context c) {
         if (!locationOn(c)) return;
         List<Net.Saved> all = Net.saved(c);
-        if (all.isEmpty()) return;
+        if (all.isEmpty() || Net.viaShizuku) return;
         Rank.sort(c, all);
         List<String> never = Rank.list(c, "never");
         StringBuilder s = new StringBuilder();

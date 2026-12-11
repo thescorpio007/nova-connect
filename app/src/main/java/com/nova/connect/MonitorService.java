@@ -297,7 +297,7 @@ public class MonitorService extends Service {
     /** New Android hides the saved list: tell the user which networks are near, so that he can choose by hand. */
     private void warnByHand(String why) {
         long now = System.currentTimeMillis();
-        if (Build.VERSION.SDK_INT < 29 || now - warnAt < 600_000 || Blind.list(this).size() > 0 || !Net.saved(this).isEmpty()) return;
+        if (Build.VERSION.SDK_INT < 29 || now - warnAt < 600_000 || Blind.list(this).size() > 0 || Net.anyUsable(this, S.network)) return;
         warnAt = now;
         StringBuilder near = new StringBuilder();
         try {
@@ -474,7 +474,7 @@ public class MonitorService extends Service {
         int at = above;
         for (Net.Saved s : Net.saved(this)) {
             int p = order.indexOf(s.ssid);
-            if (p < 0 || p >= at || s.open || !s.visible || s.rssi < -72 || never.contains(s.ssid)) continue;
+            if (p < 0 || p >= at || s.open || !s.visible || s.rssi < -72 || never.contains(s.ssid) || !Net.canConnect(this, s)) continue;
             Long b = bad.get(s.ssid);
             if (b != null && now - b < 600_000) continue;
             best = s;
@@ -501,7 +501,7 @@ public class MonitorService extends Service {
         for (Net.Saved s : all) {
             Logs.remember(this, s.ssid);
             if (s.ssid.equals(S.network) && Net.wifiConnected(this)) continue;
-            if (s.open || !s.visible || s.rssi < -85 || never.contains(s.ssid)) continue;
+            if (s.open || !s.visible || s.rssi < -85 || never.contains(s.ssid) || !Net.canConnect(this, s)) continue;
             Long b = bad.get(s.ssid);
             if (b != null && now - b < 120_000) continue;
             return s;

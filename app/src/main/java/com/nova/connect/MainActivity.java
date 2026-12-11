@@ -611,6 +611,10 @@ public class MainActivity extends Activity {
             note("TEST with Shizuku (no root). " + Shizuku.state(this) + ". See the tutorial, part 5. If Shizuku is started but Nova does not see it, close Nova and open it once more.");
             wide(button("Run Shizuku test", true, () -> background("Running the Shizuku test", () -> { Shizuku.test(getApplicationContext()); ui.post(this::render); return "Done. Share the report to show the answers."; })), 10);
         }
+        if (Net.viaShizuku) {
+            note("The list is read with Shizuku. Nova can move to a network only after you type its password here once. The password stays on this phone, encrypted, and is never put in a report.");
+            for (Net.Saved s : all) if (!s.open) wide(button((Secrets.has(this, s.ssid) ? "Password saved: " : "Add password: ") + s.ssid, false, () -> passwordDialog(s.ssid)), 6);
+        }
         wide(button("Scan again", false, () -> { try { Net.wifi(this).startScan(); } catch (Exception ignored) { } ui.postDelayed(this::render, 3000); }), 14);
         wide(button("Back", false, () -> go("settings")), 10);
     }
@@ -679,6 +683,16 @@ public class MainActivity extends Activity {
             add(line());
         }
         wide(button("Back", false, () -> go("settings")), 14);
+    }
+
+    private void passwordDialog(String ssid) {
+        android.widget.EditText e = new android.widget.EditText(this);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        e.setHint("Password of " + ssid);
+        new android.app.AlertDialog.Builder(this).setTitle(ssid).setView(e)
+            .setPositiveButton("Save", (d, w) -> { Secrets.set(this, ssid, e.getText().toString()); render(); })
+            .setNeutralButton("Remove", (d, w) -> { Secrets.set(this, ssid, ""); render(); })
+            .setNegativeButton("Cancel", null).show();
     }
 
     /** Copies the tutorial out of the app and opens it with the phone's PDF viewer. */

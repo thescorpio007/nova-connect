@@ -160,7 +160,7 @@ final class Net {
     static WifiInfo info(Context c) { return wifi(c).getConnectionInfo(); }
 
     static final class Saved {
-        int id; String ssid; boolean visible, fast, open; int rssi = -127; String mac = "";
+        int id; String ssid; boolean visible, fast, open, via; int rssi = -127; String mac = "";
     }
 
     /** No password (or only opportunistic encryption, which does not prove who the network is). */
@@ -198,6 +198,24 @@ final class Net {
         List<WifiConfiguration> conf;
         try { conf = wifi(c).getConfiguredNetworks(); }
         catch (Exception e) { return out; }
+        viaShizuku = false;
+        if ((conf == null || conf.isEmpty()) && Build.VERSION.SDK_INT >= 29 && Shizuku.usable(c)) {
+            // Android hides the list from apps: read it with the shell rights that Shizuku gives
+            List<ScanResult> sc = null;
+            try { sc = wifi(c).getScanResults(); } catch (Exception ignored) { }
+            for (String[] e : Shizuku.saved(c)) {
+                Saved s = new Saved();
+                try { s.id = Integer.parseInt(e[0]); } catch (NumberFormatException x) { continue; }
+                s.ssid = e[1];
+                s.via = true;
+                s.open = e[2].startsWith("open") || e[2].startsWith("owe");
+                if (sc != null) for (ScanResult r : sc)
+                    if (s.ssid.equals(r.SSID) && r.level > s.rssi) { s.rssi = r.level; s.visible = true; s.fast = r.frequency > 4000; s.mac = r.BSSID.toUpperCase(Locale.US); }
+                out.add(s);
+            }
+            viaShizuku = !out.isEmpty();
+            return out;
+        }
         if (conf == null) return out;
         List<ScanResult> scan = null;
         try { scan = wifi(c).getScanResults(); }          // without it the list is still shown, only without signal
@@ -214,6 +232,18 @@ final class Net {
             out.add(s);
         }
         return out;
+    }
+
+    static volatile boolean viaShizuku;
+
+    /** True when Nova can really join this network: the normal way, or with a password typed by the user. */
+    static boolean canConnect(Context c, Saved s) { return !s.via || (Secrets.available() && Secrets.has(c, s.ssid)); }
+
+    /** At least one other protected saved network that Nova could join. */
+    static boolean anyUsable(Context c, String current) {
+        List<String> never = Arrays.asList(P.str(c, "never", "").split("\n"));
+        for (Saved s : saved(c)) if (!s.open && !s.ssid.equals(current) && !never.contains(s.ssid) && canConnect(c, s)) return true;
+        return false;
     }
 
     /** What Android answers when Nova asks for the saved list: for the report and the empty Networks page. */
@@ -252,6 +282,18 @@ final class Net {
     /** Connects to a saved network and leaves the other protected saved networks usable afterwards. */
     static boolean connect(Context c, int id, String ssid, int waitMs) {
         WifiManager w = wifi(c);
+        if (viaShizuku) {
+            String pw = Secrets.available() ? Secrets.get(c, ssid) : null;
+            if (pw == null || !Shizuku.usable(c)) return false;
+            Shizuku.connect(ssid, pw);
+            long until = System.currentTimeMillis() + waitMs;
+            while (System.currentTimeMillis() < until) {
+                sleep(250);
+                WifiInfo i = w.getConnectionInfo();
+                if (i != null && ssid.equals(clean(i.getSSID())) && i.getIpAddress() != 0 && wifiConnected(c)) return true;
+            }
+            return false;
+        }
         HashSet<Integer> leave = keepOff(c);
         w.disconnect();
         boolean asked = w.enableNetwork(id, true);
