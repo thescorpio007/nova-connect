@@ -15,6 +15,8 @@ Android needs Location on to see network names. On Android phones, when no saved
 mobile data is used (it asks first when roaming).
 Windows only, off by default: "Combine connections" spreads separate connections over two or more links (Wi-Fi
 adapters, cable, tethered phone) through a proxy on this computer. One single download still uses one link.
+Nova restarts by itself (Windows: companion process and scheduled task; Android: alarm), and a pause ends after 1 hour.
+It stays closed after "Exit" on Windows, and cannot restart after "Force stop" on Android.
 
 ## History
 Android: `Download/NovaConnect`. Windows: `Documents\NovaConnect`. Plain CSV and text files; the app never deletes them.

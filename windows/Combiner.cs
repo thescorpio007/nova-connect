@@ -21,7 +21,6 @@ namespace NovaConnect
         static List<Link> links = new List<Link>();
         static readonly ShareProxy proxy = new ShareProxy(() => { lock (Gate) return links.ToList(); });
         static volatile bool stopped, active;
-        static bool guarded;
         static DateTime healthAt = DateTime.MinValue, joinAt = DateTime.MinValue, holdUntil = DateTime.MinValue;
         static readonly AutoResetEvent wake = new AutoResetEvent(false);
         public static volatile string Status = "Off";
@@ -163,19 +162,9 @@ namespace NovaConnect
                     active = true;
                     WebRequest.DefaultWebProxy = null;   // Nova's own checks keep going directly
                     Logs.Event("combine", "", "sharing over " + string.Join(" + ", good.Select(l => l.Name).ToArray()));
-                    Guard();
                 }
             }
             Status = "On: sharing connections over " + good.Count + " links.";
-        }
-
-        /// <summary>A second small process that puts the proxy setting back if Nova is ever ended by force.</summary>
-        static void Guard()
-        {
-            if (guarded) return;
-            guarded = true;
-            try { Process.Start(new ProcessStartInfo(System.Windows.Forms.Application.ExecutablePath, "--guard " + Process.GetCurrentProcess().Id) { UseShellExecute = false }); }
-            catch (Exception e) { Logs.Event("error", "", "combine guard: " + e.Message); }
         }
 
         static long Download(Link link, int port, long limit, int ms)

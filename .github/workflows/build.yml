@@ -68,7 +68,9 @@ jobs:
           $p = Start-Process windows/bin/Release/net48/NovaConnect.exe -PassThru
           Start-Sleep -Seconds 12
           if ($p.HasExited) { Write-Host "::error::Windows app closed on start, code $($p.ExitCode)"; exit 1 }
-          Stop-Process -Id $p.Id -Force
+          taskkill /IM NovaConnect.exe /F | Out-Null
+          schtasks /Delete /TN "Nova Connect keep running" /F 2>$null | Out-Null
+          exit 0
       - name: Combine test (real requests through the proxy, then the setting is undone)
         shell: pwsh
         run: |
@@ -77,6 +79,56 @@ jobs:
           if (-not $p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; Write-Host "::error::Combine test did not finish"; exit 1 }
           Get-Content $report | ForEach-Object { Write-Host "::notice::$_" }
           if ($p.ExitCode -ne 0) { Write-Host "::error::Combine test failed"; exit 1 }
+      - name: Keep-running test (install, end by force, restart, upgrade, uninstall)
+        shell: pwsh
+        run: |
+          $data = "$env:APPDATA\NovaConnect"
+          $dir = "$env:LOCALAPPDATA\Programs\NovaConnect"
+          $exe = "$dir\NovaConnect.exe"
+          $setup = (Get-ChildItem out/*.exe).FullName
+          function MainPid { if (Test-Path "$data\alive") { [int](Get-Content "$data\alive" -Raw) } else { 0 } }
+          function Running($id) { [bool](Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'NovaConnect') }
+          function Count { @(Get-Process NovaConnect -ErrorAction SilentlyContinue).Count }
+          function KillAll { taskkill /IM NovaConnect.exe /F 2>$null | Out-Null; Start-Sleep 3 }
+          function Fail($m) { Write-Host "::error::$m"; Get-Content "$([Environment]::GetFolderPath('MyDocuments'))\NovaConnect\events.csv" -Tail 8 | ForEach-Object { Write-Host "::error::$_" }; KillAll; exit 1 }
+          Remove-Item "$data\closed","$data\restarts","$data\alive" -ErrorAction SilentlyContinue
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 15
+          $first = MainPid
+          if (-not (Running $first)) { Fail "not running after install" }
+          $t = schtasks /Query /TN "Nova Connect keep running" 2>&1
+          if ($LASTEXITCODE -ne 0) { Fail "the scheduled task was not created: $t" }
+          Stop-Process -Id $first -Force
+          Start-Sleep 20
+          $second = MainPid
+          if ($second -eq $first -or -not (Running $second)) { Fail "not restarted after it was ended" }
+          Write-Host "::notice::ended by force: started again by the companion"
+          KillAll
+          Start-Process $exe -ArgumentList "--keep" -Wait
+          Start-Sleep 15
+          if (-not (Running (MainPid))) { Fail "--keep did not start it" }
+          Write-Host "::notice::both ended: the scheduled-task command starts it again"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 15
+          if (-not (Running (MainPid))) { Fail "not running after upgrade" }
+          Write-Host "::notice::upgrade over the running app works"
+          [DateTime]::MaxValue.Ticks | Set-Content "$data\closed" -NoNewline
+          KillAll
+          Start-Process $exe -ArgumentList "--keep" -Wait
+          Start-Sleep 15
+          if ((Count) -ne 0) { Fail "restarted although closed on purpose" }
+          Write-Host "::notice::closed on purpose: stays closed"
+          Remove-Item "$data\closed"
+          Start-Sleep 100
+          Write-Host "::notice::after 100 s with the task alone, processes running: $(Count)"
+          KillAll
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 10
+          schtasks /Query /TN "Nova Connect keep running" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { Fail "the task is still there after uninstall" }
+          if ((Count) -ne 0) { Fail "still running after uninstall" }
+          Write-Host "::notice::uninstall removes the task and stops the app"
+          exit 0
       - uses: actions/upload-artifact@v4
         with: { name: setup, path: out/*.exe }
 
@@ -126,6 +178,11 @@ jobs:
             sleep 25
             adb shell pidof com.nova.connect || (adb logcat -d -s AndroidRuntime:E | tail -12 | while read -r l; do echo "::error::$l"; done; exit 1)
             if adb logcat -d -s AndroidRuntime:E | grep -q com.nova.connect; then adb logcat -d -s AndroidRuntime:E | tail -12 | while read -r l; do echo "::error::$l"; done; exit 1; fi
+            adb root && sleep 5
+            adb shell input keyevent KEYCODE_HOME
+            adb shell 'kill -9 $(pidof com.nova.connect)'
+            sleep 90
+            adb shell pidof com.nova.connect && echo "::notice::process ended by force, Android emulator started it again" || (echo "::error::not restarted within 90 s"; exit 1)
 
   publish:
     needs: smoke

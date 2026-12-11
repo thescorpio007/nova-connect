@@ -83,11 +83,32 @@ namespace NovaConnect
             soundAt = DateTime.Now;
             try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
         }
-        public static bool Paused { get { return Cfg.On("paused", false); } }
+        /// <summary>A pause ends by itself after one hour.</summary>
+        public static bool Paused
+        {
+            get
+            {
+                if (!Cfg.On("paused", false)) return false;
+                long at = Cfg.Long("pausedAt");
+                if (at == 0) { Cfg.Set("pausedAt", DateTime.UtcNow.Ticks); return true; }
+                if (DateTime.UtcNow.Ticks - at < TimeSpan.TicksPerHour) return true;
+                Cfg.Set("paused", false);
+                Logs.Event("resumed", Network, "by itself after 1 hour");
+                return false;
+            }
+        }
+
+        static long beat = DateTime.UtcNow.Ticks;
+        static volatile bool woke;
+        /// <summary>False when the watcher has not moved for a minute.</summary>
+        public static bool Healthy { get { return DateTime.UtcNow.Ticks - Interlocked.Read(ref beat) < TimeSpan.TicksPerMinute; } }
+        public static void Wake() { woke = true; }
 
         public static void TogglePause()
         {
-            Cfg.Set("paused", !Paused);
+            bool pause = !Paused;
+            Cfg.Set("pausedAt", pause ? DateTime.UtcNow.Ticks : 0L);
+            Cfg.Set("paused", pause);
             Logs.Event(Paused ? "paused" : "resumed", Network, "by user");
         }
 
@@ -237,6 +258,15 @@ namespace NovaConnect
             while (true)
             {
                 var t0 = DateTime.Now;
+                Interlocked.Exchange(ref beat, DateTime.UtcNow.Ticks);
+                if (woke)
+                {
+                    woke = false;
+                    gwFails = 0; netFails = 0; downSince = null; quietUntil = lastScan = DateTime.MinValue;
+                    Bad.Clear();
+                    Logs.Event("resume", Network, "computer woke up, checking again");
+                    Wlan.Scan();
+                }
                 try { Tick(); }
                 catch (Exception e) { Logs.Event("error", Network, e.Message); Thread.Sleep(3000); }
                 var wait = Cfg.Num("checkMs", 500) - (int)(DateTime.Now - t0).TotalMilliseconds;

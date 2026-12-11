@@ -497,12 +497,27 @@ public class MainActivity extends Activity {
             () -> startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())))));
         l.add(new Perm("Show over other apps", "Draws the floating lamp", Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this),
             () -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())))));
+        l.add(new Perm("Keep-alive check", "Battery and auto-start settings that stop apps", P.on(this, "keepChecked", false), this::keepAlive));
         return l;
     }
 
     private void ask(Perm p) {
         try { p.ask.run(); }
         catch (Exception e) { toast("This device has no screen for it. Open Android Settings, Apps, Nova Connect."); appSettings(); }
+    }
+
+    /** The phone maker's own settings, which Android cannot report to apps. */
+    private void keepAlive() {
+        String maker = Build.MANUFACTURER.toLowerCase(java.util.Locale.US);
+        String how = maker.contains("samsung") ? "Battery, set to Unrestricted. Also remove Nova Connect from Sleeping apps."
+            : maker.contains("xiaomi") || maker.contains("redmi") || maker.contains("poco") ? "Switch on Autostart, and set Battery saver to No restrictions."
+            : maker.contains("huawei") || maker.contains("honor") ? "App launch: manage by hand and allow all three."
+            : maker.contains("oppo") || maker.contains("realme") || maker.contains("vivo") || maker.contains("oneplus") ? "Allow Auto-launch and background activity."
+            : "Set Battery to Unrestricted, and leave Nova Connect out of any cleaner or task killer.";
+        new android.app.AlertDialog.Builder(this).setTitle("Keep Nova running")
+            .setMessage(how + "\n\nNever use Force stop: Nova cannot restart after it until you open it.")
+            .setPositiveButton("Open settings", (d, w) -> { P.set(this, "keepChecked", true); appSettings(); })
+            .setNegativeButton("Later", null).show();
     }
 
     private void guide() {

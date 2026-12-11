@@ -20,10 +20,11 @@ namespace NovaConnect
             System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
             System.Net.ServicePointManager.DefaultConnectionLimit = 16;
             if (args.Length > 1 && args[0] == "--selftest-combine") { Environment.Exit(Combiner.SelfTest(args[1])); }
-            if (args.Contains("--restore-proxy")) { SystemProxy.Restore(); return; }
-            if (args.Length > 1 && args[0] == "--guard") { Guard(args[1]); return; }
+            if (args.Contains("--restore-proxy")) { Keep.RemoveTask(); SystemProxy.Restore(); return; }
+            if (args.Length > 1 && args[0] == "--guard") { Keep.Companion(args[1]); return; }
+            if (args.Contains("--keep")) { Keep.FromTask(); return; }
             bool first;
-            using (var one = new Mutex(true, "NovaConnect.A.HAMROUNI", out first))
+            using (var one = new Mutex(true, Keep.MutexName, out first))
             {
                 if (!first) return;
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -31,21 +32,15 @@ namespace NovaConnect
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => { Logs.Crash(e.ExceptionObject as Exception); if (e.IsTerminating) SystemProxy.Restore(); };
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                Keep.Opened();
+                Keep.Beat();
+                if (args.Contains("--restarted")) Logs.Event("restart", "", "Nova was started again after it stopped unexpectedly");
                 var form = new MainForm(args.Contains("--tray"));
                 try { Application.Run(form.Context); }
                 finally { Combiner.Shutdown(); }
             }
         }
 
-        /// <summary>Waits for Nova to end; if no other Nova is running then, the proxy setting is put back.</summary>
-        static void Guard(string pid)
-        {
-            try { System.Diagnostics.Process.GetProcessById(int.Parse(pid)).WaitForExit(); } catch { }
-            Mutex other;
-            Thread.Sleep(1500);
-            if (Mutex.TryOpenExisting("NovaConnect.A.HAMROUNI", out other)) { other.Dispose(); return; }
-            SystemProxy.Restore();
-        }
     }
 
     sealed class MainForm : Form
@@ -126,7 +121,16 @@ namespace NovaConnect
             menu.Items.Add("Test now", null, (s, e) => ThreadPool.QueueUserWorkItem(_ => Speed.Test()));
             menu.Items.Add("Switch network now", null, (s, e) => Engine.SwitchNow());
             menu.Items.Add("Pause or resume", null, (s, e) => Engine.TogglePause());
-            menu.Items.Add("Exit", null, (s, e) => { quitting = true; tray.Visible = false; Context.ExitThread(); });
+            menu.Items.Add("Exit", null, (s, e) =>
+            {
+                if (MessageBox.Show("Are you sure?\n\nYour internet will no longer be watched until you open Nova Connect again or log in.", "Nova Connect",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                Keep.Hold(TimeSpan.Zero);
+                Logs.Event("exit", "", "closed by you");
+                quitting = true;
+                tray.Visible = false;
+                Context.ExitThread();
+            });
             tray.ContextMenuStrip = menu;
             tray.Icon = icons[Level.Paused];
             tray.Text = "Nova Connect";
@@ -142,6 +146,10 @@ namespace NovaConnect
             if (!Cfg.On("setUp", false)) { Autostart = true; Cfg.Set("setUp", true); toTray = false; }
             Engine.Start();
             Combiner.Start();
+            Keep.StartCompanion();
+            ThreadPool.QueueUserWorkItem(_ => Keep.InstallTask());
+            SystemEvents.PowerModeChanged += (s, e) => { if (e.Mode == PowerModes.Resume) Engine.Wake(); };
+            SystemEvents.SessionEnding += (s, e) => Keep.Hold(TimeSpan.FromMinutes(3));
             nav.SelectedIndex = 0;
             if (!toTray) Open();
         }
@@ -149,7 +157,7 @@ namespace NovaConnect
         void Open() { Show(); WindowState = FormWindowState.Normal; Activate(); Render(); }
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        static bool Autostart
+        public static bool Autostart
         {
             get { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("NovaConnect") != null; }
             set
@@ -162,8 +170,12 @@ namespace NovaConnect
             }
         }
 
+        DateTime beatAt;
+
         void Tick()
         {
+            // a sign of life for the companion: only while the window and the watcher both answer
+            if ((DateTime.UtcNow - beatAt).TotalSeconds >= 5 && Engine.Healthy) { beatAt = DateTime.UtcNow; Keep.Beat(); }
             var l = Engine.State;
             tray.Icon = icons[l];
             var tip = Engine.Title + (Engine.Network.Length > 0 ? ": " + Engine.Network : "") + " · " + Engine.Ms(Engine.Internet);
@@ -349,7 +361,13 @@ namespace NovaConnect
 
             bool kept = Combiner.WifiKeptWithCable;
             Text_("Windows normally drops Wi-Fi when a cable is plugged in." + (kept ? " You have allowed both together." : ""), 10, false, Grey);
-            Button_(kept ? "Return to the Windows default" : "Allow Wi-Fi with cable (admin)", () => { Combiner.KeepWifiWithCable(!kept); Render(); });
+            // in the background: the approval window must not make Nova look frozen
+            Button wifi = null;
+            wifi = Button_(kept ? "Return to the Windows default" : "Allow Wi-Fi with cable (admin)", () =>
+            {
+                wifi.Enabled = false;
+                ThreadPool.QueueUserWorkItem(_ => { Combiner.KeepWifiWithCable(!kept); BeginInvoke((Action)Render); });
+            });
             Text_("Run the test once: the work is then shared by the speed of each line.", 10, false, Grey);
             Button test = null;
             test = Button_("Test: each line, then together", () => Background_(test, Combiner.Compare), true);
@@ -478,6 +496,7 @@ namespace NovaConnect
                     break;
                 case 4:
                     Check("Start with Windows, hidden next to the clock", Autostart, v => Autostart = v);
+                    Text_("Nova restarts by itself if it stops or freezes. It stays closed only when you choose Exit. A pause ends after 1 hour.", 10, false, Grey);
                     Check("Sound on failure", Cfg.On("sound", false), v => Cfg.Set("sound", v));
                     Text_("The lamp next to the clock: green connected, amber weak or switching, red no internet, grey paused. If it is hidden, drag it from the ^ list onto the taskbar.", 10, false, Grey);
                     Text_("Windows 11 needs Location on, and 'Let desktop apps access your location', to list Wi-Fi networks.", 10, false, Grey);
@@ -514,7 +533,7 @@ namespace NovaConnect
                     Watch("This build", () => App.Build.ToString());
                     Watch("Status", () => Updater.Status);
                     Text_("Checked once a day. Each download is verified (signed checksum, SHA-256) before it can be installed.", 10, false, Grey);
-                    if (Updater.Ready != null) Button_("Install build " + Cfg.Num("updBuild", 0), () => { if (Updater.Install()) { Combiner.Shutdown(); quitting = true; tray.Visible = false; Context.ExitThread(); } }, true);
+                    if (Updater.Ready != null) Button_("Install build " + Cfg.Num("updBuild", 0), () => { if (Updater.Install()) { Keep.Hold(TimeSpan.FromMinutes(3)); Combiner.Shutdown(); quitting = true; tray.Visible = false; Context.ExitThread(); } }, true);
                     Button check = null;
                     check = Button_("Check now", () => Background_(check, Updater.Check));
                     Text_("Designed by A.HAMROUNI", 9, false, Grey);

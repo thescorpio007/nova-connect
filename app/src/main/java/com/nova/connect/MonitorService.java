@@ -12,6 +12,7 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import java.util.*;
 
 /**
@@ -36,6 +37,10 @@ public class MonitorService extends Service {
     }
     static final State S = new State();
     static volatile boolean running;
+    private static volatile long beat;
+
+    /** Milliseconds since the watcher last moved. */
+    static long silentFor() { return SystemClock.elapsedRealtime() - beat; }
 
     private volatile boolean stop, switchNow, stayAsked, useDataAsked, fullSpeed = true;
     private Thread loop, netLoop;
@@ -106,7 +111,14 @@ public class MonitorService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         running = true;
+        beat = SystemClock.elapsedRealtime();
         startForeground(Lamp.ID, Lamp.notification(this));
+        long boot = System.currentTimeMillis() - SystemClock.elapsedRealtime();
+        if (P.on(this, "svcUp", false) && Math.abs(boot - P.time(this, "svcBoot")) < 60_000)
+            Logs.event(this, "restart", "", "monitoring was started again after it had stopped");
+        P.set(this, "svcUp", true);
+        P.set(this, "svcBoot", boot);
+        Watchdog.next(this, Watchdog.EVERY);
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NovaConnect:watch");
         wake.acquire();
@@ -135,6 +147,7 @@ public class MonitorService extends Service {
         }
         if ("pause".equals(a)) {
             boolean p = !P.on(this, "paused", false);
+            P.set(this, "pausedAt", p ? System.currentTimeMillis() : 0L);
             P.set(this, "paused", p);
             Logs.event(this, p ? "paused" : "resumed", S.network, "by user");
         }
@@ -142,7 +155,14 @@ public class MonitorService extends Service {
         return START_STICKY;
     }
 
+    /** Swiped away from the recent apps: come straight back. */
+    @Override public void onTaskRemoved(Intent root) {
+        Watchdog.next(this, 2000);
+        super.onTaskRemoved(root);
+    }
+
     @Override public void onDestroy() {
+        Watchdog.next(this, 5000);          // the system or a cleaner stopped the service: start again
         running = false;
         stop = true;
         if (loop != null) loop.interrupt();
@@ -198,6 +218,8 @@ public class MonitorService extends Service {
     private void loop() {
         while (!stop) {
             long t0 = System.currentTimeMillis();
+            beat = SystemClock.elapsedRealtime();
+            autoResume(t0);
             try { tick(); }
             catch (Exception e) {
                 Logs.event(this, "error", S.network, String.valueOf(e));
@@ -206,6 +228,16 @@ public class MonitorService extends Service {
             long wait = (fullSpeed ? P.checkMs(this) : 5000) - (System.currentTimeMillis() - t0);
             Net.sleep(Math.max(50, wait));
         }
+    }
+
+    /** A pause ends by itself after one hour. */
+    private void autoResume(long now) {
+        if (!P.on(this, "paused", false)) return;
+        long at = P.time(this, "pausedAt");
+        if (at == 0) { P.set(this, "pausedAt", now); return; }
+        if (now - at < 3600_000L) return;
+        P.set(this, "paused", false);
+        Logs.event(this, "resumed", S.network, "by itself after 1 hour");
     }
 
     private long lastRateAt, lastRateBytes, powerAt;

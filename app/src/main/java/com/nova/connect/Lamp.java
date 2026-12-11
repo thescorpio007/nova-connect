@@ -52,7 +52,8 @@ final class Lamp {
         b.setSmallIcon(R.drawable.stat).setLargeIcon(circle(color(s.level)))
             .setContentTitle(s.title + (s.network.isEmpty() ? "" : ": " + s.network) + (s.network.isEmpty() && s.rssi > -127 ? " (name hidden: allow Location)" : ""))
             .setContentText("Router " + MonitorService.ms(s.ping) + " · Internet " + MonitorService.ms(s.net) + (Net.vpnOn(c) ? " · VPN on" : ""))
-            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true);
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+            .setDeleteIntent(service(c, "refresh", 7));          // swiped away on new Android: put it back
         if (!s.openAsk.isEmpty()) b.addAction(new Notification.Action.Builder(0, "STAY ON IT", service(c, "stay", 5)).build());
         else if (s.roamAsk) b.addAction(new Notification.Action.Builder(0, "USE DATA", service(c, "usedata", 6)).build());
         else b.addAction(new Notification.Action.Builder(0, "TEST NOW", service(c, "test", 4)).build());

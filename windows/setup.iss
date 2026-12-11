@@ -29,5 +29,16 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\NovaConnect.exe"; Description: "Start Nova Connect"; Flags: nowait postinstall
 
 [UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Nova Connect keep running"" /F"; Flags: runhidden; RunOnceId: "task"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM NovaConnect.exe /F"; Flags: runhidden; RunOnceId: "stop"
 Filename: "{app}\NovaConnect.exe"; Parameters: "--restore-proxy"; Flags: runhidden waituntilterminated; RunOnceId: "proxy"
+
+[Code]
+// stop the app and its companion together, and keep the scheduled task quiet while files are copied
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/Change /TN "Nova Connect keep running" /DISABLE', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM NovaConnect.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := '';
+end;
