@@ -171,6 +171,13 @@ final class Updater {
         nm.notify(id, builder(c, id, title, text, page).build());
     }
 
+    /** Tells the user to choose another network by hand (new Android does not let Nova do it). */
+    static void wifiWarn(Context c, String title, String text) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        PendingIntent open = PendingIntent.getActivity(c, 24, new Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT);
+        nm.notify(24, builder(c, 24, title, text, "home").setContentIntent(open).setStyle(new Notification.BigTextStyle().bigText(text)).build());
+    }
+
     private static Notification.Builder builder(Context c, int id, String title, String text, String page) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         Notification.Builder b;

@@ -292,6 +292,32 @@ public class MonitorService extends Service {
         if (!S.onData && !asked) toData(reason);
     }
 
+    private long warnAt;
+
+    /** New Android hides the saved list: tell the user which networks are near, so that he can choose by hand. */
+    private void warnByHand(String why) {
+        long now = System.currentTimeMillis();
+        if (Build.VERSION.SDK_INT < 29 || now - warnAt < 600_000 || Blind.list(this).size() > 0 || !Net.saved(this).isEmpty()) return;
+        warnAt = now;
+        StringBuilder near = new StringBuilder();
+        try {
+            ArrayList<android.net.wifi.ScanResult> sr = new ArrayList<>(Net.wifi(this).getScanResults());
+            Collections.sort(sr, (a, b) -> b.level - a.level);
+            HashSet<String> seen = new HashSet<>();
+            for (android.net.wifi.ScanResult r : sr) {
+                if (r.SSID == null || r.SSID.isEmpty() || r.SSID.equals(S.network) || !seen.add(r.SSID)) continue;
+                String cap = String.valueOf(r.capabilities);
+                if (!(cap.contains("WPA") || cap.contains("PSK") || cap.contains("SAE") || cap.contains("EAP")) || cap.contains("OWE")) continue;
+                if (near.length() > 0) near.append(", ");
+                near.append(r.SSID).append(" (").append(r.level).append(" dBm)");
+                if (seen.size() >= 4) break;
+            }
+        } catch (Exception ignored) { }
+        Logs.event(this, "warn", S.network, why + ": asked you to choose another network by hand");
+        Updater.wifiWarn(this, S.network.isEmpty() ? "Wi-Fi problem" : S.network + ": " + why,
+            "Tap to open the Wi-Fi list and choose another network." + (near.length() > 0 ? " Nearby with a password: " + near : ""));
+    }
+
     private long lastRateAt, lastRateBytes, powerAt;
 
     /** Full speed while the screen is on, while charging or while data is flowing. */
@@ -398,7 +424,7 @@ public class MonitorService extends Service {
         boolean routerDown = gwFails >= P.misses(this);
         boolean netDown = netFails >= P.misses(this);
         if (routerDown || netDown) show(DOWN, routerDown ? "Router not answering" : "No internet", ssid);
-        else if (amberChecks >= 2) show(WEAK, "Slow internet", ssid);
+        else if (amberChecks >= 2) { show(WEAK, "Slow internet", ssid); if (amberChecks >= 6) warnByHand("slow internet"); }
         else if (rssi < -75 || gwFails > 0 || netFails > 0) show(WEAK, "Weak connection", ssid);
         else { show(OK, blind ? "Connected, Location off" : "Connected", S.network); S.roamAsk = false; roamOk = false; }
 
@@ -408,6 +434,7 @@ public class MonitorService extends Service {
             String why = routerDown ? "router stopped answering" : "no internet";
             Logs.event(this, "failure", ssid, why);
             Rank.drop(this, ssid);
+            warnByHand(why);
             dump(why);
             alarm();
         }

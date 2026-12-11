@@ -50,3 +50,9 @@ android {
         }
     }
 }
+
+dependencies {
+    // Only for the Shizuku test: delivers the helper app's connection to Nova.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+}

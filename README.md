@@ -16,6 +16,7 @@ mobile data is used (it asks first when roaming).
 Windows only, off by default: "Combine connections" spreads separate connections over two or more links (Wi-Fi
 adapters, cable, tethered phone) through a proxy on this computer. One single download still uses one link.
 Nova restarts by itself (Windows: companion process and scheduled task; Android: alarm), and a pause ends after 1 hour.
+Android: tutorial PDF inside the app (8.2); a notification asks you to choose by hand when the phone hides the saved list; TEST with Shizuku.
 Android test: with Location off it tries the saved networks noted while Location was on (until the phone restarts).
 It stays closed after "Exit" on Windows, and cannot restart after "Force stop" on Android.
 

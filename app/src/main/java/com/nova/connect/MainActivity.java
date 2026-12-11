@@ -448,6 +448,7 @@ public class MainActivity extends Activity {
         }
         if (section(8, "Updates and about")) {
             row("8.1  Updates", "Build " + Updater.current(this), null, () -> go("update"));
+            row("8.2  Tutorial (PDF)", "Open", null, this::tutorial);
         }
         wide(button("Back", false, () -> go("home")), 14);
     }
@@ -607,6 +608,8 @@ public class MainActivity extends Activity {
         if (all.isEmpty()) {
             note("No saved networks can be read. Check Permissions: precise location, all the time, and Location switched on.");
             note("What Android answers:\n" + Net.listCheck(this));
+            note("TEST with Shizuku (no root). " + Shizuku.state(this) + ". See the tutorial, part 5.");
+            wide(button("Run Shizuku test", true, () -> background("Running the Shizuku test", () -> { Shizuku.test(getApplicationContext()); ui.post(this::render); return "Done. Share the report to show the answers."; })), 10);
         }
         wide(button("Scan again", false, () -> { try { Net.wifi(this).startScan(); } catch (Exception ignored) { } ui.postDelayed(this::render, 3000); }), 14);
         wide(button("Back", false, () -> go("settings")), 10);
@@ -676,6 +679,22 @@ public class MainActivity extends Activity {
             add(line());
         }
         wide(button("Back", false, () -> go("settings")), 14);
+    }
+
+    /** Copies the tutorial out of the app and opens it with the phone's PDF viewer. */
+    private void tutorial() {
+        try {
+            String name = "Nova-Connect-Tutorial.pdf";
+            File out = new File(ShareProvider.dir(this), name);
+            try (InputStream in = getAssets().open(name); OutputStream o = new FileOutputStream(out)) { o.write(Updater.read(in)); }
+            Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(ShareProvider.uri(name), "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { startActivity(i); }
+            catch (Exception e) {
+                Intent s = new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, ShareProvider.uri(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                s.setClipData(ClipData.newRawUri(name, ShareProvider.uri(name)));
+                startActivity(Intent.createChooser(s, "Open or send the tutorial"));
+            }
+        } catch (Exception e) { toast("Could not open the tutorial: " + e.getMessage()); }
     }
 
     private void share(String what) {

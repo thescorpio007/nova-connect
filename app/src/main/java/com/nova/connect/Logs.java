@@ -77,6 +77,7 @@ final class Logs {
         s.append("STATUS\n").append(MonitorService.statusText(c)).append("\n\n");
         s.append("PERMISSIONS\n").append(MainActivity.permissionText(c)).append('\n');
         s.append("\nSAVED NETWORK CHECK\n").append(Net.listCheck(c)).append('\n');
+        s.append("\nSHIZUKU TEST\n").append(P.str(c, "shizukuOut", "(not run)")).append('\n');
         section(s, "CRASHES (last 80 lines)", tail(c, CRASHES, 80));
         section(s, "EVENTS (last 300)", tail(c, EVENTS, 300));
         section(s, "SPEED TESTS (last 50)", tail(c, SPEED, 50));

@@ -31,7 +31,8 @@ public class ShareProvider extends ContentProvider {
         c.addRow(new Object[]{file(u).getName(), file(u).length()});
         return c;
     }
-    @Override public String getType(Uri u) { return String.valueOf(u.getLastPathSegment()).endsWith(".csv") ? "text/csv" : "text/plain"; }
+    @Override public String getType(Uri u) { String n = String.valueOf(u.getLastPathSegment());
+        return n.endsWith(".pdf") ? "application/pdf" : n.endsWith(".csv") ? "text/csv" : "text/plain"; }
     @Override public Uri insert(Uri u, ContentValues v) { return null; }
     @Override public int delete(Uri u, String s, String[] a) { return 0; }
     @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
