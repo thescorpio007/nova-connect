@@ -561,8 +561,8 @@ public class MainActivity extends Activity {
         sec(done + " of " + l.size() + " allowed");
         int n = 1;
         for (Perm p : l) row("3." + (n++) + "  " + p.title, p.ok ? "Allowed" : "Allow", p.why, p.ok ? null : () -> ask(p));
-        row("3.8  Wi-Fi control", "Allowed", "Given when the app is installed", null);
-        toggle("3.9  Start when the device starts", "autostart", true);
+        row("3." + (n++) + "  Wi-Fi control", "Allowed", "Given when the app is installed", null);
+        toggle("3." + n + "  Start when the device starts", "autostart", true);
         if (done < l.size()) wide(button("Allow all, step by step", true, () -> { guided = true; tried.clear(); step(); }), 14);
         note("Android asks you to confirm each one once.");
         wide(button("Done", done == l.size(), () -> { guided = false; go("home"); }), 14);
@@ -604,7 +604,10 @@ public class MainActivity extends Activity {
             });
             if (mine && !s.open) arrows(order, s.ssid);
         }
-        if (all.isEmpty()) note("No saved networks can be read. Check Permissions: precise location, all the time, and Location switched on.");
+        if (all.isEmpty()) {
+            note("No saved networks can be read. Check Permissions: precise location, all the time, and Location switched on.");
+            note("What Android answers:\n" + Net.listCheck(this));
+        }
         wide(button("Scan again", false, () -> { try { Net.wifi(this).startScan(); } catch (Exception ignored) { } ui.postDelayed(this::render, 3000); }), 14);
         wide(button("Back", false, () -> go("settings")), 10);
     }

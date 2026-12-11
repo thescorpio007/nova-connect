@@ -195,23 +195,58 @@ final class Net {
     /** The networks saved on this device, with signal strength for those in range. */
     static List<Saved> saved(Context c) {
         ArrayList<Saved> out = new ArrayList<>();
+        List<WifiConfiguration> conf;
+        try { conf = wifi(c).getConfiguredNetworks(); }
+        catch (Exception e) { return out; }
+        if (conf == null) return out;
+        List<ScanResult> scan = null;
+        try { scan = wifi(c).getScanResults(); }          // without it the list is still shown, only without signal
+        catch (Exception ignored) { }
+        HashSet<String> done = new HashSet<>();
+        for (WifiConfiguration w : conf) {
+            Saved s = new Saved();
+            s.id = w.networkId;
+            s.ssid = clean(w.SSID);
+            if (s.ssid.isEmpty() || !done.add(s.ssid)) continue;
+            s.open = openConfig(w);
+            if (scan != null) for (ScanResult r : scan)
+                if (s.ssid.equals(r.SSID) && r.level > s.rssi) { s.rssi = r.level; s.visible = true; s.fast = r.frequency > 4000; s.mac = r.BSSID.toUpperCase(Locale.US); }
+            out.add(s);
+        }
+        return out;
+    }
+
+    /** What Android answers when Nova asks for the saved list: for the report and the empty Networks page. */
+    static String listCheck(Context c) {
+        StringBuilder s = new StringBuilder("Android API " + Build.VERSION.SDK_INT + ", app target " + c.getApplicationInfo().targetSdkVersion
+            + ", user " + android.os.Process.myUid() / 100000);
         try {
             List<WifiConfiguration> conf = wifi(c).getConfiguredNetworks();
-            if (conf == null) return out;
-            List<ScanResult> scan = wifi(c).getScanResults();
-            HashSet<String> done = new HashSet<>();
-            for (WifiConfiguration w : conf) {
-                Saved s = new Saved();
-                s.id = w.networkId;
-                s.ssid = clean(w.SSID);
-                if (s.ssid.isEmpty() || !done.add(s.ssid)) continue;
-                s.open = openConfig(w);
-                if (scan != null) for (ScanResult r : scan)
-                    if (s.ssid.equals(r.SSID) && r.level > s.rssi) { s.rssi = r.level; s.visible = true; s.fast = r.frequency > 4000; s.mac = r.BSSID.toUpperCase(Locale.US); }
-                out.add(s);
+            if (conf == null) s.append("\nSaved list: Android gave nothing");
+            else {
+                int named = 0;
+                for (WifiConfiguration w : conf) if (!clean(w.SSID).isEmpty()) named++;
+                s.append("\nSaved list: ").append(conf.size()).append(" entries, ").append(named).append(" with a name");
             }
-        } catch (SecurityException ignored) { }
-        return out;
+        } catch (Exception e) { s.append("\nSaved list refused: ").append(e.getClass().getSimpleName()).append(": ").append(e.getMessage()); }
+        try {
+            List<ScanResult> scan = wifi(c).getScanResults();
+            s.append("\nNearby networks seen: ").append(scan == null ? "nothing" : String.valueOf(scan.size()));
+        } catch (Exception e) { s.append("\nScan refused: ").append(e.getClass().getSimpleName()).append(": ").append(e.getMessage()); }
+        try {
+            WifiInfo i = wifi(c).getConnectionInfo();
+            s.append("\nNumber of the network in use: ").append(i == null ? "-" : String.valueOf(i.getNetworkId()));
+        } catch (Exception e) { s.append("\nNetwork in use refused: ").append(e.getMessage()); }
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.app.AppOpsManager ops = (android.app.AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+                for (String op : new String[]{"android:fine_location", "android:coarse_location"}) {
+                    int m = ops.unsafeCheckOpNoThrow(op, android.os.Process.myUid(), c.getPackageName());
+                    s.append("\n").append(op.substring(8)).append(" use: ").append(m == 0 ? "allowed" : m == 4 ? "only while open" : "blocked (" + m + ")");
+                }
+            } catch (Exception e) { s.append("\nLocation use: ").append(e.getMessage()); }
+        }
+        return s.toString();
     }
 
     /** Connects to a saved network and leaves the other protected saved networks usable afterwards. */
