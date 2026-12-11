@@ -99,6 +99,7 @@ public class MonitorService extends Service {
             + "\nChoosing by: " + (Rank.myOrder(c) ? "my order" : "best performance")
             + "\nSignal: " + (S.rssi > -127 ? S.rssi + " dBm" : "-")
             + "\nRouter: " + ms(S.ping) + " · Internet: " + ms(S.net)
+            + (Blind.active(c) ? "\nLocation off: " + Blind.list(c).size() + " saved numbers to try" : "")
             + "\nLost checks: " + S.lost + " of " + S.checks
             + "\nVPN: " + (Net.vpnOn(c) ? "on" : "off")
             + "\nLast switch: " + S.lastSwitch;
@@ -200,6 +201,7 @@ public class MonitorService extends Service {
                 }
                 if (now - houseAt >= 30_000) {
                     houseAt = now;
+                    Blind.remember(this);
                     Updater.maybe(this);
                     Speed.maybe(this);
                     Speed.watchPlace(this);
@@ -238,6 +240,56 @@ public class MonitorService extends Service {
         if (now - at < 3600_000L) return;
         P.set(this, "paused", false);
         Logs.event(this, "resumed", S.network, "by itself after 1 hour");
+    }
+
+    // ---- test: switching with Location off (see Blind)
+    private String blindName = "";
+    private int blindNext;
+    private long blindQuiet, blindToldAt;
+
+    /** Tries the noted saved networks one by one until one gives internet. */
+    private void blindSwitch(String reason, boolean asked) {
+        long now = System.currentTimeMillis();
+        if (!asked && now < blindQuiet) return;
+        List<Blind.Entry> all = Blind.list(this);
+        if (all.isEmpty()) {
+            if (now - blindToldAt > 600_000) {
+                blindToldAt = now;
+                Logs.event(this, "blind", "", "Location is off and no network numbers were noted since the phone started: switch Location on once");
+            }
+            blindQuiet = now + 60_000;
+            return;
+        }
+        Logs.event(this, "blind", blindName, "Location off, trying saved networks: " + reason);
+        for (int n = 0; n < Math.min(5, all.size()); n++) {
+            if (stop || P.on(this, "paused", false) || !Blind.active(this)) return;
+            Blind.Entry e = all.get(Math.abs(blindNext++ % all.size()));
+            show(WEAK, "Location off: trying saved network", e.ssid);
+            beat = SystemClock.elapsedRealtime();
+            long t = System.currentTimeMillis();
+            int joined = Blind.join(this, e.id);
+            beat = SystemClock.elapsedRealtime();
+            if (joined == 0) { Logs.event(this, "blind", e.ssid, "could not join"); continue; }
+            if (Net.internet(this) < 0 && Net.internet(this) < 0) { Logs.event(this, "blind", e.ssid, joined > 0 ? "joined, no internet" : "Android did not leave the old network"); continue; }
+            long took = System.currentTimeMillis() - t;
+            blindName = joined > 0 ? e.ssid : "";            // the name is only certain when the old network was left
+            S.network = blindName;
+            S.onData = false;
+            gwFails = netFails = slowChecks = amberChecks = 0;
+            gwAnswered = inFailure = false;
+            lastSwitchAt = System.currentTimeMillis();
+            blindQuiet = lastSwitchAt + 15_000;
+            S.lastSwitch = String.format(Locale.US, "%.1f s, %s", took / 1000.0, Logs.now().substring(5, 16));
+            P.set(this, "lastSwitch", S.lastSwitch);
+            Logs.event(this, "switch", blindName, joined > 0 ? "Location off, saved number · " + took + " ms"
+                : "Location off: internet is back, but Android did not leave the old network");
+            return;
+        }
+        blindQuiet = System.currentTimeMillis() + 60_000;
+        gwFails = netFails = 0;
+        Logs.event(this, "blind", "", "no internet on the networks tried, next try in 1 minute");
+        try { Net.wifi(this).reconnect(); } catch (Exception ignored) { }
+        if (!S.onData && !asked) toData(reason);
     }
 
     private long lastRateAt, lastRateBytes, powerAt;
@@ -288,7 +340,11 @@ public class MonitorService extends Service {
             if (S.onData) {
                 downSince = 0;
                 show(netFails >= 3 ? DOWN : WEAK, netFails >= 3 ? "Mobile data: no internet" : "Mobile data", "");
-                if (switchNow || now - dataTryAt >= 120_000) { switchNow = false; retryFromData(); }
+                if (switchNow || now - dataTryAt >= 120_000) {
+                    switchNow = false;
+                    if (Blind.active(this)) { dataTryAt = now; blindSwitch("on mobile data", false); }
+                    else retryFromData();
+                }
                 return;
             }
             if (downSince == 0) {
@@ -298,7 +354,12 @@ public class MonitorService extends Service {
             record(Logs.now() + " not connected");
             boolean cell = Net.cellularUp(this);
             show(cell ? WEAK : DOWN, cell ? "Mobile data" : "Not connected", cell ? "" : S.network);
-            if (switchNow || now - downSince >= 2500) { switchNow = false; switchBest("not connected", true); }
+            if (switchNow || now - downSince >= 2500) {
+                switchNow = false;
+                blindName = "";
+                if (Blind.active(this)) blindSwitch("not connected", false);
+                else switchBest("not connected", true);
+            }
             return;
         }
         downSince = 0;
@@ -316,9 +377,11 @@ public class MonitorService extends Service {
         }
         openName = "";
         if (S.openAsk.equals(ssid)) S.openAsk = "";
+        boolean blind = Blind.active(this);
+        if (!ssid.isEmpty()) blindName = "";
 
         if (!ssid.equals(gwSsid)) { gwSsid = ssid; gwFails = 0; gwAnswered = false; netFails = slowChecks = amberChecks = 0; S.lost = 0; S.checks = 0; }
-        S.network = ssid;
+        S.network = ssid.isEmpty() && blind ? blindName : ssid;
         S.mac = Net.mac(wi);
         S.rssi = rssi;
         mRssiSum += rssi;
@@ -337,7 +400,7 @@ public class MonitorService extends Service {
         if (routerDown || netDown) show(DOWN, routerDown ? "Router not answering" : "No internet", ssid);
         else if (amberChecks >= 2) show(WEAK, "Slow internet", ssid);
         else if (rssi < -75 || gwFails > 0 || netFails > 0) show(WEAK, "Weak connection", ssid);
-        else { show(OK, "Connected", ssid); S.roamAsk = false; roamOk = false; }
+        else { show(OK, blind ? "Connected, Location off" : "Connected", S.network); S.roamAsk = false; roamOk = false; }
 
         if (!routerDown && !netDown) inFailure = false;
         else if (!inFailure) {
@@ -350,6 +413,12 @@ public class MonitorService extends Service {
         }
 
         boolean settled = now - lastSwitchAt > P.holdS(this) * 1000L;
+        if (blind && (switchNow || routerDown || netDown)) {
+            boolean asked = switchNow;
+            switchNow = false;
+            if (asked || now - lastSwitchAt > 8000) blindSwitch(asked ? "asked by you" : routerDown ? "router stopped answering" : "no internet", asked);
+            return;
+        }
         if (switchNow) { switchNow = false; switchBest("asked by you", true); return; }
         if (routerDown || netDown) {
             if (now - lastSwitchAt > 8000) switchBest(routerDown ? "router stopped answering" : "no internet", true);

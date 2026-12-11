@@ -8,7 +8,6 @@ import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
-import android.location.LocationManager;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -456,11 +455,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ permissions
     private static boolean has(Context c, String p) { return Build.VERSION.SDK_INT < 23 || c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; }
 
-    private static boolean locationOn(Context c) {
-        LocationManager l = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
-        if (l == null) return true;
-        try { return l.isProviderEnabled("gps") || l.isProviderEnabled("network"); } catch (Exception e) { return true; }
-    }
+    private static boolean locationOn(Context c) { return Blind.locationOn(c); }
 
     private static boolean battery(Context c) {
         return Build.VERSION.SDK_INT < 23 || ((PowerManager) c.getSystemService(Context.POWER_SERVICE)).isIgnoringBatteryOptimizations(c.getPackageName());
