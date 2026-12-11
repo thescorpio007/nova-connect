@@ -608,7 +608,7 @@ public class MainActivity extends Activity {
         if (all.isEmpty()) {
             note("No saved networks can be read. Check Permissions: precise location, all the time, and Location switched on.");
             note("What Android answers:\n" + Net.listCheck(this));
-            note("TEST with Shizuku (no root). " + Shizuku.state(this) + ". See the tutorial, part 5.");
+            note("TEST with Shizuku (no root). " + Shizuku.state(this) + ". See the tutorial, part 5. If Shizuku is started but Nova does not see it, close Nova and open it once more.");
             wide(button("Run Shizuku test", true, () -> background("Running the Shizuku test", () -> { Shizuku.test(getApplicationContext()); ui.post(this::render); return "Done. Share the report to show the answers."; })), 10);
         }
         wide(button("Scan again", false, () -> { try { Net.wifi(this).startScan(); } catch (Exception ignored) { } ui.postDelayed(this::render, 3000); }), 14);
