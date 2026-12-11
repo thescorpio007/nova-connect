@@ -100,7 +100,7 @@ namespace NovaConnect
                 links = now.Select(x =>
                 {
                     var old = links.FirstOrDefault(o => o.Id == x.Id && o.Address.Equals(x.Address));
-                    if (old == null) { healthAt = DateTime.MinValue; return x; }
+                    if (old == null) { healthAt = DateTime.MinValue; x.Capacity = Cfg.Long("cap_" + x.Id); return x; }
                     old.Name = x.Name;
                     old.Index = x.Index;
                     return old;
@@ -217,9 +217,13 @@ namespace NovaConnect
             long limit = Cfg.Num("dataMb", 25) * 1000000L;
             var s = new StringBuilder("4 downloads at once, up to " + Cfg.Num("dataMb", 25) + " MB per line of this list:\r\n\r\n");
             foreach (var l in Links.Where(x => x.Usable))
-                s.AppendLine(l.Name + " alone:  " + Units.Traffic(Download(l, proxy.Port, limit, 8000)));
+            {
+                long speed = Download(l, proxy.Port, limit, 8000);
+                if (speed > 0) { l.Capacity = speed; Cfg.Set("cap_" + l.Id, speed); }   // used to share the work
+                s.AppendLine(l.Name + " alone:  " + (speed > 0 ? Units.Traffic(speed) : "failed"));
+            }
             s.AppendLine().AppendLine("All together:  " + Units.Traffic(Download(null, proxy.Port, limit * 2, 8000)));
-            s.AppendLine().AppendLine("If \"together\" is no higher than the best line alone, your links share one internet line.");
+            s.AppendLine().AppendLine("The sharing now follows these speeds.").AppendLine("If \"together\" is no higher than the best line alone, your links share one internet line.");
             var text = s.ToString();
             Logs.Event("combine", "", "test: " + text.Replace("\r\n", " | "));
             return text;

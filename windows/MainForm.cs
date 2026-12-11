@@ -322,7 +322,8 @@ namespace NovaConnect
             foreach (var l in found)
             {
                 var link = l;
-                Watch(link.Name, () => !Combiner.Wanted ? "ready" : !link.Healthy ? "no internet" : Units.Traffic((long)link.Rate) + " · " + link.Active + " active · " + (link.Down / 1000000) + " MB");
+                Watch(link.Name, () => !Combiner.Wanted ? "ready" : !link.Healthy ? "no internet" : Units.Traffic((long)link.Rate) + " · " + link.Active + " active · " + (link.Down / 1000000) + " MB · "
+                    + link.Connections + " opened" + (link.Failed > 0 ? " · " + link.Failed + " FAILED" : ""));
             }
             if (found.Count < 2) Text_("Only " + found.Count + " found. Plug in a cable, another Wi-Fi adapter, or your phone with USB tethering.", 10, false, Grey);
 
@@ -349,6 +350,7 @@ namespace NovaConnect
             bool kept = Combiner.WifiKeptWithCable;
             Text_("Windows normally drops Wi-Fi when a cable is plugged in." + (kept ? " You have allowed both together." : ""), 10, false, Grey);
             Button_(kept ? "Return to the Windows default" : "Allow Wi-Fi with cable (admin)", () => { Combiner.KeepWifiWithCable(!kept); Render(); });
+            Text_("Run the test once: the work is then shared by the speed of each line.", 10, false, Grey);
             Button test = null;
             test = Button_("Test: each line, then together", () => Background_(test, Combiner.Compare), true);
         }

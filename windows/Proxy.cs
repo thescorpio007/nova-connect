@@ -15,9 +15,10 @@ namespace NovaConnect
     {
         public string Id = "", Name = "";
         public IPAddress Address;
-        public int Index, Active, Fails, Connections;
+        public int Index, Active, Fails, Connections, Failed;
+        public long Capacity;                     // bytes per second measured by the line test, 0 = not tested
         public long Down, Up, LastBytes;
-        public double Rate;                       // bytes per second, recent best
+        public double Rate;                       // bytes per second, recent best (shown only)
         public bool Healthy = true;
         public DateTime BadUntil = DateTime.MinValue;
         public bool Usable { get { return Healthy && DateTime.Now >= BadUntil; } }
@@ -34,6 +35,7 @@ namespace NovaConnect
         TcpListener listener;
         readonly List<TcpClient> open = new List<TcpClient>();
         int turn;
+        readonly object choosing = new object();
         public int Port { get; private set; }
         public bool SpreadLocal;                   // tests only: also spread connections to local addresses
 
@@ -135,7 +137,6 @@ namespace NovaConnect
                 }
                 server = made.Item1;
                 used = made.Item2;
-                if (used != null) { Interlocked.Increment(ref used.Active); Interlocked.Increment(ref used.Connections); }
                 lock (open) open.Add(server);
                 var ss = server.GetStream();
                 if (tunnel)
@@ -186,16 +187,24 @@ namespace NovaConnect
             return b[0] == 10 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] >= 16 && b[1] < 32 || b[0] == 169 && b[1] == 254 || b[0] >= 224;
         }
 
-        /// <summary>The usable links, the least busy first (a faster line may carry more connections).</summary>
-        List<Link> Order()
+        /// <summary>
+        /// Takes the least busy link and counts the connection at once, so that many connections starting together
+        /// are spread out. A line that tested slower carries fewer, but always at least one in five.
+        /// </summary>
+        Link Take(List<Link> tried)
         {
-            var all = links().Where(x => x.Usable).ToList();
-            if (all.Count == 0) return all;
-            double top = Math.Max(1, all.Max(x => x.Rate));
-            int t = Interlocked.Increment(ref turn) & 0x7fffffff;
-            return all.Select((x, i) => new { x, i })
-                .OrderBy(p => (p.x.Active + 1) / Math.Max(0.25, p.x.Rate <= 0 ? 1 : p.x.Rate / top))
-                .ThenBy(p => (p.i + t) % all.Count).Select(p => p.x).ToList();
+            lock (choosing)
+            {
+                var all = links().Where(x => x.Usable && !tried.Contains(x)).ToList();
+                if (all.Count == 0) return null;
+                double top = Math.Max(1, all.Max(x => x.Capacity));
+                int t = turn++ & 0x7fffffff;
+                var best = all.Select((x, i) => new { x, i })
+                    .OrderBy(p => (p.x.Active + 1) / (p.x.Capacity <= 0 ? 1 : Math.Max(0.25, p.x.Capacity / top)))
+                    .ThenBy(p => (p.i + t) % all.Count).First().x;
+                Interlocked.Increment(ref best.Active);
+                return best;
+            }
         }
 
         async Task<Tuple<TcpClient, Link>> Connect(string host, int port)
@@ -208,15 +217,23 @@ namespace NovaConnect
             if (v4 != null && (SpreadLocal || !Local(v4)))
             {
                 var failed = new List<Link>();
-                foreach (var l in Order())
+                Link l;
+                while ((l = Take(failed)) != null)
                 {
                     var c = await Try(v4, port, l).ConfigureAwait(false);
                     if (c != null)
                     {
                         l.Fails = 0;
-                        foreach (var f in failed) if (++f.Fails >= 3) { f.BadUntil = DateTime.Now.AddSeconds(30); f.Fails = 0; }
+                        Interlocked.Increment(ref l.Connections);
+                        // another link reached the site, so the failure belongs to the link and not to the site
+                        foreach (var f in failed)
+                        {
+                            Interlocked.Increment(ref f.Failed);
+                            if (++f.Fails >= 3) { f.BadUntil = DateTime.Now.AddSeconds(30); f.Fails = 0; }
+                        }
                         return Tuple.Create(c, l);
                     }
+                    Interlocked.Decrement(ref l.Active);
                     failed.Add(l);
                 }
             }
