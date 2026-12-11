@@ -81,6 +81,7 @@ jobs:
           if ($p.ExitCode -ne 0) { Write-Host "::error::Combine test failed"; exit 1 }
       - name: Keep-running test (install, end by force, restart, upgrade, uninstall)
         shell: pwsh
+        timeout-minutes: 10
         run: |
           $data = "$env:APPDATA\NovaConnect"
           $dir = "$env:LOCALAPPDATA\Programs\NovaConnect"
@@ -90,9 +91,10 @@ jobs:
           function Running($id) { [bool](Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'NovaConnect') }
           function Count { @(Get-Process NovaConnect -ErrorAction SilentlyContinue).Count }
           function KillAll { taskkill /IM NovaConnect.exe /F 2>$null | Out-Null; Start-Sleep 3 }
+          function Run($f, $a) { $p = Start-Process $f -ArgumentList $a -PassThru; if (-not $p.WaitForExit(120000)) { Fail "$f did not finish" } }
           function Fail($m) { Write-Host "::error::$m"; Get-Content "$([Environment]::GetFolderPath('MyDocuments'))\NovaConnect\events.csv" -Tail 8 | ForEach-Object { Write-Host "::error::$_" }; KillAll; exit 1 }
           Remove-Item "$data\closed","$data\restarts","$data\alive" -ErrorAction SilentlyContinue
-          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Run $setup @("/VERYSILENT","/SUPPRESSMSGBOXES")
           Start-Sleep 15
           $first = MainPid
           if (-not (Running $first)) { Fail "not running after install" }
@@ -104,17 +106,17 @@ jobs:
           if ($second -eq $first -or -not (Running $second)) { Fail "not restarted after it was ended" }
           Write-Host "::notice::ended by force: started again by the companion"
           KillAll
-          Start-Process $exe -ArgumentList "--keep" -Wait
+          Run $exe @("--keep")
           Start-Sleep 15
           if (-not (Running (MainPid))) { Fail "--keep did not start it" }
           Write-Host "::notice::both ended: the scheduled-task command starts it again"
-          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Run $setup @("/VERYSILENT","/SUPPRESSMSGBOXES")
           Start-Sleep 15
           if (-not (Running (MainPid))) { Fail "not running after upgrade" }
           Write-Host "::notice::upgrade over the running app works"
           [DateTime]::MaxValue.Ticks | Set-Content "$data\closed" -NoNewline
           KillAll
-          Start-Process $exe -ArgumentList "--keep" -Wait
+          Run $exe @("--keep")
           Start-Sleep 15
           if ((Count) -ne 0) { Fail "restarted although closed on purpose" }
           Write-Host "::notice::closed on purpose: stays closed"
@@ -122,7 +124,7 @@ jobs:
           Start-Sleep 100
           Write-Host "::notice::after 100 s with the task alone, processes running: $(Count)"
           KillAll
-          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Run "$dir\unins000.exe" @("/VERYSILENT","/SUPPRESSMSGBOXES")
           Start-Sleep 10
           schtasks /Query /TN "Nova Connect keep running" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { Fail "the task is still there after uninstall" }
