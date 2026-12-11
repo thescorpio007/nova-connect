@@ -69,6 +69,14 @@ jobs:
           Start-Sleep -Seconds 12
           if ($p.HasExited) { Write-Host "::error::Windows app closed on start, code $($p.ExitCode)"; exit 1 }
           Stop-Process -Id $p.Id -Force
+      - name: Combine test (real requests through the proxy, then the setting is undone)
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "combine.txt"
+          $p = Start-Process windows/bin/Release/net48/NovaConnect.exe -ArgumentList "--selftest-combine", "`"$report`"" -PassThru
+          if (-not $p.WaitForExit(90000)) { Stop-Process -Id $p.Id -Force; Write-Host "::error::Combine test did not finish"; exit 1 }
+          Get-Content $report | ForEach-Object { Write-Host "::notice::$_" }
+          if ($p.ExitCode -ne 0) { Write-Host "::error::Combine test failed"; exit 1 }
       - uses: actions/upload-artifact@v4
         with: { name: setup, path: out/*.exe }
 

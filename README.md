@@ -13,6 +13,8 @@ The app only uses networks already saved on the device. It never reads or stores
 It never connects to a network without a password; if the device lands on one, Nova leaves it and asks.
 Android needs Location on to see network names. On Android phones, when no saved Wi-Fi works, Nova lets go of Wi-Fi so
 mobile data is used (it asks first when roaming).
+Windows only, off by default: "Combine connections" spreads separate connections over two or more links (Wi-Fi
+adapters, cable, tethered phone) through a proxy on this computer. One single download still uses one link.
 
 ## History
 Android: `Download/NovaConnect`. Windows: `Documents\NovaConnect`. Plain CSV and text files; the app never deletes them.

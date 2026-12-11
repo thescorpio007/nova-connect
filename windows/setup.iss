@@ -30,3 +30,4 @@ Filename: "{app}\NovaConnect.exe"; Description: "Start Nova Connect"; Flags: now
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM NovaConnect.exe /F"; Flags: runhidden; RunOnceId: "stop"
+Filename: "{app}\NovaConnect.exe"; Parameters: "--restore-proxy"; Flags: runhidden waituntilterminated; RunOnceId: "proxy"

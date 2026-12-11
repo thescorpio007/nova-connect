@@ -109,6 +109,30 @@ namespace NovaConnect
             finally { WlanFreeMemory(p); }
         }
 
+        public sealed class Adapter { public Guid Id; public string Name; }
+
+        public static List<Adapter> Adapters()
+        {
+            var list = new List<Adapter>();
+            if (!Open()) return list;
+            IntPtr p;
+            if (WlanEnumInterfaces(handle, IntPtr.Zero, out p) != 0) return list;
+            try
+            {
+                int n = Marshal.ReadInt32(p), size = Marshal.SizeOf(typeof(InterfaceInfo));
+                for (int k = 0; k < n; k++)
+                {
+                    var i = (InterfaceInfo)Marshal.PtrToStructure(IntPtr.Add(p, 8 + k * size), typeof(InterfaceInfo));
+                    list.Add(new Adapter { Id = i.Id, Name = i.Description });
+                }
+            }
+            finally { WlanFreeMemory(p); }
+            return list;
+        }
+
+        /// <summary>The adapter the watcher looks after (the first one Windows lists).</summary>
+        public static string PrimaryId { get { Guid id; return Interface(out id) ? id.ToString("B") : ""; } }
+
         static bool Denied(int r)
         {
             if (r == 5) LastError = "Turn on Location and 'Let desktop apps access your location' in Windows settings";
@@ -117,9 +141,13 @@ namespace NovaConnect
 
         public static Current Connection()
         {
-            var c = new Current();
             Guid id;
-            if (!Interface(out id)) return c;
+            return Interface(out id) ? Connection(id) : new Current();
+        }
+
+        public static Current Connection(Guid id)
+        {
+            var c = new Current();
             int size; IntPtr p;
             int r = WlanQueryInterface(handle, ref id, 7 /* current connection */, IntPtr.Zero, out size, out p, IntPtr.Zero);
             if (r == 5) Denied(r);
@@ -146,9 +174,13 @@ namespace NovaConnect
         /// <summary>Saved profiles, with the signal of those in range.</summary>
         public static List<Network> Saved()
         {
-            var list = new List<Network>();
             Guid id;
-            if (!Interface(out id)) return list;
+            return Interface(out id) ? Saved(id) : new List<Network>();
+        }
+
+        public static List<Network> Saved(Guid id)
+        {
+            var list = new List<Network>();
             IntPtr p;
             int r = WlanGetProfileList(handle, ref id, IntPtr.Zero, out p);
             if (Denied(r)) return list;
@@ -195,13 +227,19 @@ namespace NovaConnect
         public static void Disconnect()
         {
             Guid id;
-            if (Interface(out id)) Denied(WlanDisconnect(handle, ref id, IntPtr.Zero));
+            if (Interface(out id)) Disconnect(id);
         }
+
+        public static void Disconnect(Guid id) { Denied(WlanDisconnect(handle, ref id, IntPtr.Zero)); }
 
         public static bool Connect(string profile)
         {
             Guid id;
-            if (!Interface(out id)) return false;
+            return Interface(out id) && Connect(profile, id);
+        }
+
+        public static bool Connect(string profile, Guid id)
+        {
             var p = new ConnectionParameters { Mode = 0 /* profile */, Profile = profile, BssType = 1 /* infrastructure */ };
             return !Denied(WlanConnect(handle, ref id, ref p, IntPtr.Zero));
         }

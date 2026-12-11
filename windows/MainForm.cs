@@ -18,25 +18,40 @@ namespace NovaConnect
         static void Main(string[] args)
         {
             System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            System.Net.ServicePointManager.DefaultConnectionLimit = 16;
+            if (args.Length > 1 && args[0] == "--selftest-combine") { Environment.Exit(Combiner.SelfTest(args[1])); }
+            if (args.Contains("--restore-proxy")) { SystemProxy.Restore(); return; }
+            if (args.Length > 1 && args[0] == "--guard") { Guard(args[1]); return; }
             bool first;
             using (var one = new Mutex(true, "NovaConnect.A.HAMROUNI", out first))
             {
                 if (!first) return;
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                 Application.ThreadException += (s, e) => Logs.Crash(e.Exception);
-                AppDomain.CurrentDomain.UnhandledException += (s, e) => Logs.Crash(e.ExceptionObject as Exception);
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => { Logs.Crash(e.ExceptionObject as Exception); if (e.IsTerminating) SystemProxy.Restore(); };
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 var form = new MainForm(args.Contains("--tray"));
-                Application.Run(form.Context);
+                try { Application.Run(form.Context); }
+                finally { Combiner.Shutdown(); }
             }
+        }
+
+        /// <summary>Waits for Nova to end; if no other Nova is running then, the proxy setting is put back.</summary>
+        static void Guard(string pid)
+        {
+            try { System.Diagnostics.Process.GetProcessById(int.Parse(pid)).WaitForExit(); } catch { }
+            Mutex other;
+            Thread.Sleep(1500);
+            if (Mutex.TryOpenExisting("NovaConnect.A.HAMROUNI", out other)) { other.Dispose(); return; }
+            SystemProxy.Restore();
         }
     }
 
     sealed class MainForm : Form
     {
         static readonly Color Grey = Color.FromArgb(0x58, 0x59, 0x5B), Line = Color.FromArgb(0xD1, 0xD3, 0xD4), Blue = Color.FromArgb(0x33, 0x64, 0x7E);
-        static readonly string[] Pages = { "Home", "Networks", "Fast switching", "Speed and location", "Status and start", "History and share", "Claude connector", "Updates and about" };
+        static readonly string[] Pages = { "Home", "Networks", "Fast switching", "Speed and location", "Status and start", "History and share", "Claude connector", "Updates and about", "Combine connections" };
 
         public readonly ApplicationContext Context = new ApplicationContext();
         readonly NotifyIcon tray = new NotifyIcon();
@@ -126,6 +141,7 @@ namespace NovaConnect
             Connector.Ask = AskUser;
             if (!Cfg.On("setUp", false)) { Autostart = true; Cfg.Set("setUp", true); toTray = false; }
             Engine.Start();
+            Combiner.Start();
             nav.SelectedIndex = 0;
             if (!toTray) Open();
         }
@@ -292,6 +308,51 @@ namespace NovaConnect
 
         static void Start(string target) { try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { } }
 
+        void CombinePage()
+        {
+            Check("Combine connections (off unless you switch it on)", Combiner.Wanted, v => { Combiner.Set(v); BeginInvoke((Action)Render); });
+            var status = Text_("", 11, true, Blue);
+            Action paint = () => status.Text = Combiner.Status;
+            paint();
+            live.Add(paint);
+            Text_("Many downloads together use all your links. One single download or TV channel still uses one. Browsers and apps that follow the Windows proxy setting take part; others do not. Extra speed needs links with their own internet: two links to the same router share one line.", 10, false, Grey);
+
+            Text_("CONNECTIONS FOUND", 10, true, Blue);
+            var found = Combiner.Wanted && Combiner.Links.Count > 0 ? Combiner.Links : Combiner.Adapters();
+            foreach (var l in found)
+            {
+                var link = l;
+                Watch(link.Name, () => !Combiner.Wanted ? "ready" : !link.Healthy ? "no internet" : Units.Traffic((long)link.Rate) + " · " + link.Active + " active · " + (link.Down / 1000000) + " MB");
+            }
+            if (found.Count < 2) Text_("Only " + found.Count + " found. Plug in a cable, another Wi-Fi adapter, or your phone with USB tethering.", 10, false, Grey);
+
+            var extra = Wlan.Adapters().Skip(1).ToList();
+            foreach (var a in extra)
+            {
+                var id = a.Id;
+                var names = Wlan.Saved(id).Where(n => !n.Open).Select(n => n.Profile).ToList();
+                var now = Wlan.Connection(id);
+                Text_(a.Name + (now.Connected ? "  ·  on " + now.Profile : "  ·  not connected"), 10, true, Grey);
+                if (names.Count == 0) { Text_("No saved network on this adapter yet: connect it once from the Windows Wi-Fi menu.", 10, false, Grey); continue; }
+                names.Insert(0, "(leave to Windows)");
+                var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
+                box.Items.AddRange(names.ToArray());
+                box.SelectedIndex = Math.Max(0, names.IndexOf(Cfg.Str("join_" + id)));
+                box.SelectedIndexChanged += (s, e) =>
+                {
+                    Cfg.Set("join_" + id, box.SelectedIndex == 0 ? "" : names[box.SelectedIndex]);
+                    if (box.SelectedIndex > 0) Wlan.Connect(names[box.SelectedIndex], id);
+                };
+                Add(box);
+            }
+
+            bool kept = Combiner.WifiKeptWithCable;
+            Text_("Windows normally drops Wi-Fi when a cable is plugged in." + (kept ? " You have allowed both together." : ""), 10, false, Grey);
+            Button_(kept ? "Return to the Windows default" : "Allow Wi-Fi with cable (admin)", () => { Combiner.KeepWifiWithCable(!kept); Render(); });
+            Button test = null;
+            test = Button_("Test: each line, then together", () => Background_(test, Combiner.Compare), true);
+        }
+
         void Render()
         {
             live.Clear();
@@ -302,6 +363,9 @@ namespace NovaConnect
             Head((i + 1).ToString("00") + "   " + Pages[i]);
             switch (i)
             {
+                case 8:
+                    CombinePage();
+                    break;
                 case 0:
                     homeNetwork = Engine.Network;
                     var title = Text_("", 22, true, Grey);
@@ -448,7 +512,7 @@ namespace NovaConnect
                     Watch("This build", () => App.Build.ToString());
                     Watch("Status", () => Updater.Status);
                     Text_("Checked once a day. Each download is verified (signed checksum, SHA-256) before it can be installed.", 10, false, Grey);
-                    if (Updater.Ready != null) Button_("Install build " + Cfg.Num("updBuild", 0), () => { if (Updater.Install()) { quitting = true; tray.Visible = false; Context.ExitThread(); } }, true);
+                    if (Updater.Ready != null) Button_("Install build " + Cfg.Num("updBuild", 0), () => { if (Updater.Install()) { Combiner.Shutdown(); quitting = true; tray.Visible = false; Context.ExitThread(); } }, true);
                     Button check = null;
                     check = Button_("Check now", () => Background_(check, Updater.Check));
                     Text_("Designed by A.HAMROUNI", 9, false, Grey);

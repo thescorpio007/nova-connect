@@ -31,6 +31,8 @@ namespace NovaConnect
         static DateTime slowSwitchAt = DateTime.MinValue, higherSince, openToldAt = DateTime.MinValue;
         static string higher = "";
         public static void Stay(string profile) { stayOn = profile; }
+        static Guid openAdapter;
+        static DateTime othersAt = DateTime.MinValue;
         static volatile bool switchNow;
         static volatile int netFails;
 
@@ -100,6 +102,7 @@ namespace NovaConnect
                 + "\r\nRouter: " + Ms(Ping) + " · Internet: " + Ms(Internet)
                 + "\r\nLost checks: " + Lost + " of " + Checks
                 + "\r\nVPN: " + (VpnOn() ? "on" : "off")
+                + "\r\nCombine connections: " + Combiner.Status
                 + "\r\nLast switch: " + Cfg.Str("lastSwitch", "none yet")
                 + (Wlan.LastError.Length > 0 ? "\r\nLast Wi-Fi message: " + Wlan.LastError : "");
         }
@@ -124,9 +127,18 @@ namespace NovaConnect
             return null;
         }
 
+        static IPAddress WifiGateway()
+        {
+            var id = Wlan.PrimaryId;
+            foreach (var n in Up().Where(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+                foreach (var g in n.GetIPProperties().GatewayAddresses)
+                    if (g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)) return g.Address;
+            return null;
+        }
+
         public static int PingRouter()
         {
-            var g = Gateway(NetworkInterfaceType.Wireless80211);
+            var g = WifiGateway();
             if (g == null) return -1;
             try
             {
@@ -253,11 +265,13 @@ namespace NovaConnect
                 openLeft = "";
                 Cfg.Set("openOk", stay);
                 Logs.Event("open-allowed", stay, "by user");
-                Wlan.Connect(stay);
+                if (openAdapter == Guid.Empty) Wlan.Connect(stay); else Wlan.Connect(stay, openAdapter);
                 lastSwitch = now;
                 Thread.Sleep(2000);
                 return;
             }
+
+            if ((now - othersAt).TotalSeconds >= 3) { othersAt = now; GuardOthers(); }
 
             var cur = Wlan.Connection();
             bool cable = Gateway(NetworkInterfaceType.Ethernet) != null;
@@ -279,7 +293,8 @@ namespace NovaConnect
             {
                 if (name != Cfg.Str("openOk")) { BlockOpen(name); return; }
             }
-            else if (Cfg.Str("openOk").Length > 0) Cfg.Set("openOk", "");
+            else if (Cfg.Str("openOk").Length > 0 && !Wlan.Adapters().Any(a => Wlan.Connection(a.Id).Profile == Cfg.Str("openOk") && Wlan.Connection(a.Id).Connected))
+                Cfg.Set("openOk", "");
             openLeft = "";
             if (name != gwName) { gwName = name; gwFails = 0; gwAnswered = false; netFails = slowChecks = amberChecks = 0; Lost = 0; Checks = 0; }
             Mac = cur.Mac;
@@ -335,8 +350,22 @@ namespace NovaConnect
 
         static string openLeft = "";
 
+        /// <summary>Extra Wi-Fi adapters follow the same rule: no network without a password.</summary>
+        static void GuardOthers()
+        {
+            foreach (var a in Wlan.Adapters().Skip(1))
+            {
+                var c = Wlan.Connection(a.Id);
+                if (!c.Connected || !c.Open || c.Profile == Cfg.Str("openOk")) continue;
+                Wlan.Disconnect(a.Id);
+                Logs.Event("open-blocked", c.Profile, "extra adapter left a network without a password");
+                if ((DateTime.Now - openToldAt).TotalSeconds > 60) { openToldAt = DateTime.Now; openAdapter = a.Id; OpenAsk = c.Profile; }
+            }
+        }
+
         static void BlockOpen(string name)
         {
+            openAdapter = Guid.Empty;
             Wlan.Disconnect();
             openLeft = name;
             if ((DateTime.Now - openToldAt).TotalSeconds > 60)
@@ -417,7 +446,7 @@ namespace NovaConnect
                 {
                     Thread.Sleep(250);
                     var c = Wlan.Connection();
-                    if (c.Connected && c.Profile == best.Profile && Gateway(NetworkInterfaceType.Wireless80211) != null) { ok = true; break; }
+                    if (c.Connected && c.Profile == best.Profile && WifiGateway() != null) { ok = true; break; }
                 }
             lastSwitch = DateTime.Now;
             gwFails = 0;
