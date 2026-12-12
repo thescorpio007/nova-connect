@@ -20,6 +20,7 @@ namespace NovaConnect
             System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
             System.Net.ServicePointManager.DefaultConnectionLimit = 16;
             if (args.Length > 1 && args[0] == "--selftest-combine") { Environment.Exit(Combiner.SelfTest(args[1])); }
+            if (args.Length > 2 && args[0] == "--selftest-backup") { Environment.Exit(Backup.SelfTest(args[1], args[2])); }
             if (args.Contains("--restore-proxy")) { Keep.RemoveTask(); SystemProxy.Restore(); return; }
             if (args.Length > 1 && args[0] == "--guard") { Keep.Companion(args[1]); return; }
             if (args.Contains("--keep")) { Keep.FromTask(); return; }
@@ -508,8 +509,8 @@ namespace NovaConnect
                 case 5:
                     Button_("Save full report (text)", () => SaveReport(), true);
                     Button_("Open the history folder (CSV for Excel)", () => Start(App.Home));
-                    Button_("Back up settings", () => MessageBox.Show(this, Backup.Save(), "Nova Connect"));
-                    Button_("Restore settings", () => { MessageBox.Show(this, Backup.Restore(), "Nova Connect"); Render(); });
+                    Button_("Back up everything (password)", () => Backup.BackupScreen(this));
+                    Button_("Restore a backup", () => { if (Backup.RestoreScreen(this)) Render(); });
                     var list = new ListBox { Size = new Size(600, 260), Margin = new Padding(0, 10, 0, 0), HorizontalScrollbar = true };
                     foreach (var s in Enumerable.Reverse(Logs.Tail(Logs.Events, 100))) list.Items.Add(s.Replace(",", "  "));
                     Add(list);

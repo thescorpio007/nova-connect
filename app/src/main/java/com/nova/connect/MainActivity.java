@@ -440,8 +440,8 @@ public class MainActivity extends Activity {
         }
         if (section(6, "History and share")) {
             row("6.1  History, errors, reports", "Open", null, () -> go("history"));
-            row("6.2  Back up settings", "Save", null, () -> toast(Backup.save(this)));
-            row("6.3  Restore settings", "Restore", null, () -> { toast(Backup.restore(this)); service("refresh"); render(); });
+            row("6.2  Back up everything", "Back up", "Settings, Wi-Fi names and typed passwords, history. Locked with your password.", this::backupDialog);
+            row("6.3  Restore a backup", "Restore", "Needs the same password.", this::restorePick);
         }
         if (section(7, "Claude connector")) {
             row("7.1  Connector", Connector.on(this) ? "On" : "Off", null, () -> go("connector"));
@@ -683,6 +683,107 @@ public class MainActivity extends Activity {
             add(line());
         }
         wide(button("Back", false, () -> go("settings")), 14);
+    }
+
+    // ------------------------------------------------------------ backup
+    private static final int PICK_BACKUP = 71;
+
+    private android.widget.EditText secret(String hint) {
+        android.widget.EditText e = new android.widget.EditText(this);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        e.setHint(hint);
+        return e;
+    }
+
+    private void backupDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        TextView t = new TextView(this);
+        t.setText("Choose your personal backup password, at least 8 characters. Nobody can open the file without it, and nobody can recover it for you. Android does not give out the passwords of saved Wi-Fi networks: only the passwords you typed in Nova are saved.");
+        box.addView(t);
+        android.widget.EditText p1 = secret("Password"), p2 = secret("Repeat the password");
+        box.addView(p1);
+        box.addView(p2);
+        new android.app.AlertDialog.Builder(this).setTitle("Back up everything").setView(box)
+            .setPositiveButton("Back up", (d, w) -> {
+                String a = p1.getText().toString();
+                if (a.length() < 8) { toast("The password needs at least 8 characters"); return; }
+                if (!a.equals(p2.getText().toString())) { toast("The two passwords are different"); return; }
+                toast("Making the backup, please wait");
+                new Thread(() -> {
+                    try {
+                        File f = Backup.save(getApplicationContext(), a);
+                        runOnUiThread(() -> backupDone(f));
+                    } catch (Exception e) {
+                        runOnUiThread(() -> toast("Could not back up: " + e.getMessage()));
+                    }
+                }).start();
+            })
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private void backupDone(File f) {
+        new android.app.AlertDialog.Builder(this).setTitle("Backup saved")
+            .setMessage(f.getName() + "\n\nSaved in " + f.getParent() + "\n\nKeep a copy somewhere else too, for example send it to yourself.")
+            .setPositiveButton("Share", (d, w) -> {
+                try {
+                    File out = new File(ShareProvider.dir(getApplicationContext()), f.getName());
+                    try (InputStream in = new FileInputStream(f); OutputStream o = new FileOutputStream(out)) { o.write(Updater.read(in)); }
+                    Intent i = new Intent(Intent.ACTION_SEND).setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_STREAM, ShareProvider.uri(f.getName())).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.setClipData(ClipData.newRawUri(f.getName(), ShareProvider.uri(f.getName())));
+                    startActivity(Intent.createChooser(i, "Send the backup"));
+                } catch (Exception e) { toast("Could not share: " + e.getMessage()); }
+            })
+            .setNegativeButton("Close", null).show();
+    }
+
+    private void restorePick() {
+        File[] l = Backup.dir(this).listFiles((d, n) -> n.endsWith(Backup.EXT));
+        if (l == null || l.length == 0) { pickFile(); return; }
+        java.util.Arrays.sort(l, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        String[] names = new String[Math.min(l.length, 8) + 1];
+        for (int i = 0; i < names.length - 1; i++) names[i] = l[i].getName();
+        names[names.length - 1] = "Choose another file...";
+        new android.app.AlertDialog.Builder(this).setTitle("Restore which backup?").setItems(names, (d, i) -> {
+            if (i == names.length - 1) { pickFile(); return; }
+            try (InputStream in = new FileInputStream(l[i])) { restoreAsk(Updater.read(in)); }
+            catch (Exception e) { toast("Could not read the file: " + e.getMessage()); }
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void pickFile() {
+        try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_BACKUP); }
+        catch (Exception e) { toast("This device has no file picker. Put the backup in Download/NovaConnect and try again."); }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != PICK_BACKUP || res != RESULT_OK || data == null || data.getData() == null) return;
+        try (InputStream in = getContentResolver().openInputStream(data.getData())) { restoreAsk(Updater.read(in)); }
+        catch (Exception e) { toast("Could not read the file: " + e.getMessage()); }
+    }
+
+    private void restoreAsk(byte[] file) {
+        android.widget.EditText p = secret("Backup password");
+        new android.app.AlertDialog.Builder(this).setTitle("Restore").setView(p)
+            .setPositiveButton("Restore", (d, w) -> {
+                String a = p.getText().toString();
+                toast("Opening the backup, please wait");
+                new Thread(() -> {
+                    String r;
+                    try { r = Backup.restore(getApplicationContext(), file, a); }
+                    catch (Exception e) { r = "Could not restore: " + e.getMessage(); }
+                    String fin = r;
+                    runOnUiThread(() -> {
+                        service("refresh");
+                        render();
+                        new android.app.AlertDialog.Builder(this).setTitle("Restore").setMessage(fin).setPositiveButton("OK", null).show();
+                    });
+                }).start();
+            })
+            .setNegativeButton("Cancel", null).show();
     }
 
     private void passwordDialog(String ssid) {

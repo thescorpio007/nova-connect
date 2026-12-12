@@ -63,6 +63,7 @@ namespace NovaConnect
                 try { File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(map)); } catch { }
             }
         }
+        public static Dictionary<string, string> All() { lock (Gate) { return Map.ToDictionary(p => p.Key, p => p.Value == null ? "" : p.Value.ToString()); } }
         public static List<string> List(string k) { return Str(k).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList(); }
     }
 
@@ -162,39 +163,6 @@ namespace NovaConnect
             if (string.IsNullOrEmpty(ssid)) return;
             var l = Cfg.List("seenNames");
             if (!l.Contains(ssid)) { l.Add(ssid); Cfg.Set("seenNames", string.Join("\n", l)); }
-        }
-    }
-}
-
-namespace NovaConnect
-{
-    /// <summary>Saves and restores the settings (never the GitHub key).</summary>
-    static class Backup
-    {
-        static readonly string[] Keys = { "checkMs", "misses", "holdS", "weakSwitch", "prepare", "speedHours", "dataMb", "warnPlace", "showPlace", "mode", "unit", "sound", "order", "never", "tcRepo" };
-        static string FilePath { get { return Path.Combine(App.Home, "settings-backup.json"); } }
-
-        public static string Save()
-        {
-            try
-            {
-                var map = Keys.Where(k => Cfg.Str(k, null) != null).ToDictionary(k => k, k => Cfg.Str(k));
-                File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(map));
-                return "Settings saved to " + FilePath;
-            }
-            catch (Exception e) { return "Could not save: " + e.Message; }
-        }
-
-        public static string Restore()
-        {
-            try
-            {
-                if (!File.Exists(FilePath)) return "No saved settings found";
-                var map = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(FilePath));
-                foreach (var k in Keys) if (map.ContainsKey(k)) Cfg.Set(k, map[k]);
-                return "Settings restored";
-            }
-            catch (Exception e) { return "Could not restore: " + e.Message; }
         }
     }
 }

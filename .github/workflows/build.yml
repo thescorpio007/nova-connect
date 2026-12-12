@@ -31,6 +31,11 @@ jobs:
           else
             echo "::error::Secret NOVA_CONNECT_KEY is wrong: the signing key cannot be opened"; exit 1
           fi
+      - name: Backup lock test (the file from Windows must open, a wrong password must fail)
+        run: |
+          mkdir -p /tmp/bt
+          javac -d /tmp/bt app/src/main/java/com/nova/connect/BackupCrypto.java tools/BackupCryptoTest.java
+          java -cp /tmp/bt com.nova.connect.BackupCryptoTest windows/testdata/vector.ncbackup
       - name: Build APK
         run: |
           set -o pipefail
@@ -71,6 +76,14 @@ jobs:
           taskkill /IM NovaConnect.exe /F | Out-Null
           schtasks /Delete /TN "Nova Connect keep running" /F 2>$null | Out-Null
           exit 0
+      - name: Backup test (open the Android file, lock and unlock, restore)
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "backup.txt"
+          $p = Start-Process windows/bin/Release/net48/NovaConnect.exe -ArgumentList "--selftest-backup", "`"windows/testdata/vector.ncbackup`"", "`"$report`"" -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; Write-Host "::error::Backup test did not finish"; exit 1 }
+          Get-Content $report | ForEach-Object { Write-Host "::notice::$_" }
+          if ($p.ExitCode -ne 0) { Write-Host "::error::Backup test failed"; exit 1 }
       - name: Combine test (real requests through the proxy, then the setting is undone)
         shell: pwsh
         run: |

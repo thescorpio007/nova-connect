@@ -31,6 +31,16 @@ final class Secrets {
 
     private static String name(String ssid) { return "pw_" + Base64.encodeToString(ssid.getBytes(), Base64.NO_WRAP | Base64.URL_SAFE); }
 
+    /** The names of the networks that have a typed password. */
+    static java.util.List<String> ssids(Context c) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (String k : P.sp(c).getAll().keySet()) {
+            if (!k.startsWith("pw_")) continue;
+            try { out.add(new String(Base64.decode(k.substring(3), Base64.NO_WRAP | Base64.URL_SAFE), "UTF-8")); } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
     static boolean has(Context c, String ssid) { return P.sp(c).contains(name(ssid)); }
 
     static void set(Context c, String ssid, String password) {
