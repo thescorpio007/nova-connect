@@ -23,7 +23,7 @@ import java.util.*;
 @SuppressWarnings("deprecation")
 public class MonitorService extends Service {
     static final int OK = 0, WEAK = 1, DOWN = 2, PAUSED = 3;
-    static final int SLOW_MS = 1500, AMBER_MS = 1000;
+    static final int SLOW_MS = 1500, AMBER_MS = 1000, STALL_MS = 3000;
 
     /** What the screens, the lamp and the report show. */
     static final class State {
@@ -50,7 +50,8 @@ public class MonitorService extends Service {
     private int gwFails, openId = -1, afterLeft;
     private boolean gwAnswered, inFailure, roamOk;
     private String gwSsid = "", openName = "", higher = "";
-    private long lastSwitchAt, quietUntil, minuteStart, lastScan, downSince, soundAt, higherSince, higherChecked, slowSwitchAt, dataTryAt, openToldAt, roamToldAt;
+    private long lastSwitchAt, quietUntil, minuteStart, lastScan, downSince, soundAt, higherSince, higherChecked, slowSwitchAt, dataTryAt, openToldAt, roamToldAt, dataStayUntil, dataProbeAt;
+    private int dataRound, dataGood;
     private final HashMap<String, Long> bad = new HashMap<>();
     private final ArrayDeque<String> recent = new ArrayDeque<>();
     private final ArrayDeque<Long> switches = new ArrayDeque<>();
@@ -188,7 +189,7 @@ public class MonitorService extends Service {
                         int ms = Net.internet(this);
                         S.net = ms;
                         Net.quality(ms);
-                        if (ms < 0) netFails++;
+                        if (ms < 0 || ms >= STALL_MS) netFails++;   // an answer after 3 s or more is no use to you
                         else {
                             netFails = 0;
                             mNetSum += ms;
@@ -389,7 +390,8 @@ public class MonitorService extends Service {
             return;
         }
         downSince = 0;
-        if (S.onData) { S.onData = false; Logs.event(this, "wifi", Net.clean(Net.info(this).getSSID()), "back from mobile data"); }
+        if (S.onData && stayOnData(now)) return;
+        if (S.onData) { S.onData = false; dataRound = 0; Logs.event(this, "wifi", Net.clean(Net.info(this).getSSID()), "back from mobile data"); }
         WifiInfo wi = Net.info(this);
         String ssid = Net.clean(wi.getSSID());
         int rssi = wi.getRssi();
@@ -517,7 +519,7 @@ public class MonitorService extends Service {
         Net.Saved best = best(all);
         if (best == null) {
             quietUntil = now + 5000;
-            if (failure && Net.wifiConnected(this) && !reason.startsWith("asked")) toData(reason);
+            if (failure && Net.wifiConnected(this) && !S.onData && !reason.startsWith("asked")) toData(reason);
             return;
         }
         if (!failure) {
@@ -584,10 +586,40 @@ public class MonitorService extends Service {
         S.onData = true;
         S.roamAsk = false;
         dataTryAt = now;
+        dataRound = 1;
+        dataGood = 0;
+        dataProbeAt = 0;
+        dataStayUntil = now + 30_000;
         netFails = gwFails = 0;
         lastSwitchAt = now;
         Logs.event(this, "mobile-data", S.network, "no saved Wi-Fi works: " + reason);
         show(WEAK, "Mobile data", "");
+    }
+
+    /**
+     * Android joins the saved Wi-Fi again by itself a moment after Nova lets go of it. While that Wi-Fi has no working
+     * internet, Nova stays on "mobile data" and does not flip back: it asks Android to let go again every 30 s, then
+     * 1, 2, 4 and at most 5 minutes. Wi-Fi counts as back only after 3 good checks in a row, 5 s apart.
+     */
+    private boolean stayOnData(long now) {
+        if (!Net.dataAvailable(this)) return false;
+        if (now - dataProbeAt >= 5000) {
+            dataProbeAt = now;
+            boolean good = Net.ping(Net.gateway(this)) >= 0;
+            if (good) { int ms = Net.internet(this); good = ms >= 0 && ms < STALL_MS; }
+            dataGood = good ? dataGood + 1 : 0;
+            if (dataGood >= 3) { netFails = gwFails = slowChecks = amberChecks = 0; return false; }
+            if (!good && now >= dataStayUntil && Net.dataAvailable(this)) {
+                dataRound = Math.min(dataRound + 1, 5);
+                dataStayUntil = now + Math.min(300_000L, 30_000L << (dataRound - 2));
+                Net.wifi(this).disconnect();
+                waitDisconnected();
+                dataTryAt = System.currentTimeMillis();
+                Logs.event(this, "mobile-data", S.network, "Wi-Fi still has no internet: staying on mobile data, next look in " + (dataStayUntil - now) / 1000 + " s");
+            }
+        }
+        show(WEAK, "Mobile data", "Wi-Fi not good yet");
+        return true;
     }
 
     /** Every 2 minutes on mobile data: try the best saved network and stay only if the internet works there. */

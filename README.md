@@ -31,3 +31,5 @@ Requests: `connect/android/requests/<id>.json` or `connect/windows/requests/<id>
 Tools: status, errors, history, performance, report, self_test, speed_test.
 
 Designed by A.HAMROUNI
+
+Android: when no saved Wi-Fi has internet, Nova stays on mobile data (no flip back every 18 s) until Wi-Fi passes 3 checks in a row; an internet answer of 3 s or more counts as a failed check.
