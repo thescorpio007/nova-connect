@@ -15,7 +15,7 @@ import android.view.*;
 final class Lamp {
     static final int ID = 1;
     private static Hud bubble;
-    private static long lastRx, lastTx, lastAt;
+    private static final java.util.ArrayDeque<long[]> samples = new java.util.ArrayDeque<>(); // {time, rx, tx}, about the last 3 seconds
     private static String speedDown = "", speedUp = "";
     private static final Handler main = new Handler(Looper.getMainLooper());
 
@@ -144,12 +144,16 @@ final class Lamp {
             if (b == null) return;
             Context c = b.getContext();
             long rx = android.net.TrafficStats.getTotalRxBytes(), tx = android.net.TrafficStats.getTotalTxBytes(), now = System.currentTimeMillis();
-            if (lastAt > 0 && now > lastAt && rx >= 0 && tx >= 0 && lastRx >= 0) {
-                double secs = (now - lastAt) / 1000.0;
-                speedDown = Units.value(c, Math.max(0, rx - lastRx) / secs * 8 / 1_000_000.0);
-                speedUp = Units.value(c, Math.max(0, tx - lastTx) / secs * 8 / 1_000_000.0);
-            } else { speedDown = ""; speedUp = ""; }
-            lastRx = rx; lastTx = tx; lastAt = now;
+            if (rx >= 0 && tx >= 0) {
+                samples.addLast(new long[]{now, rx, tx});
+                while (samples.size() > 4) samples.removeFirst(); // 4 samples = 3 seconds
+                long[] first = samples.peekFirst();
+                double secs = (now - first[0]) / 1000.0;
+                if (samples.size() >= 2 && secs > 0) {
+                    speedDown = Units.value(c, Math.max(0, rx - first[1]) / secs * 8 / 1_000_000.0);
+                    speedUp = Units.value(c, Math.max(0, tx - first[2]) / secs * 8 / 1_000_000.0);
+                } else { speedDown = ""; speedUp = ""; }
+            } else { samples.clear(); speedDown = ""; speedUp = ""; }
             show(c);
             main.postDelayed(this, 1000);
         }
@@ -202,7 +206,7 @@ final class Lamp {
                 }
             });
             try { wm.addView(bubble, lp); } catch (Exception e) { bubble = null; return; }
-            lastAt = 0;
+            samples.clear();
             main.removeCallbacks(tick);
             main.post(tick);
         }

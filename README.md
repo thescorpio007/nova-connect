@@ -36,4 +36,4 @@ Android: when no saved Wi-Fi has internet, Nova stays on mobile data (no flip ba
 
 Backup: Settings, 06 History and share. One password-locked .ncbackup file (settings, Wi-Fi names and typed passwords, history, reports), same format on Android and Windows. Lock: PBKDF2-HMAC-SHA256 (300000 rounds), AES-256-CBC, HMAC-SHA256.
 
-Android: the floating lamp has no background (outlined text) and shows live download and upload speed (Settings 5.5 switches the speed off).
+Android: the floating lamp has no background (outlined text) and shows live download and upload speed (average of the last 3 seconds) (Settings 5.5 switches the speed off).
