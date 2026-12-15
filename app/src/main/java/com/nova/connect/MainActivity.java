@@ -397,7 +397,7 @@ public class MainActivity extends Activity {
         boolean v = P.on(this, key, def);
         row(label, v ? "On" : "Off", null, () -> {
             P.set(this, key, !v);
-            if (key.equals("floating")) service("refresh");
+            if (key.equals("floating") || key.equals("floatSpeed")) service("refresh");
             render();
         });
     }
@@ -433,6 +433,7 @@ public class MainActivity extends Activity {
             toggle("5.2  Floating lamp on top of apps", "floating", true);
             toggle("5.3  Sound on failure", "sound", false);
             toggle("5.4  Start when the device starts", "autostart", true);
+            toggle("5.5  Show download and upload speed on the lamp", "floatSpeed", true);
             legend(0xFF1E7A46, "Green", "Connected and healthy");
             legend(0xFFD08000, "Amber", "Weak, or switching now");
             legend(0xFFD90000, "Red", "No internet");

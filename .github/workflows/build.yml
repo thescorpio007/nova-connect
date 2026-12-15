@@ -193,11 +193,19 @@ jobs:
             sleep 25
             adb shell pidof com.nova.connect || (adb logcat -d -s AndroidRuntime:E | tail -12 | while read -r l; do echo "::error::$l"; done; exit 1)
             if adb logcat -d -s AndroidRuntime:E | grep -q com.nova.connect; then adb logcat -d -s AndroidRuntime:E | tail -12 | while read -r l; do echo "::error::$l"; done; exit 1; fi
-            adb root && sleep 5
+            adb shell appops set com.nova.connect SYSTEM_ALERT_WINDOW allow || true
+            adb shell am startservice -n com.nova.connect/.MonitorService -a refresh || true
             adb shell input keyevent KEYCODE_HOME
+            sleep 8
+            adb exec-out screencap -p > lamp.png || true
+            adb root && sleep 5
             adb shell 'kill -9 $(pidof com.nova.connect)'
             sleep 90
             adb shell pidof com.nova.connect && echo "::notice::process ended by force, Android emulator started it again" || (echo "::error::not restarted within 90 s"; exit 1)
+      - name: Keep a picture of the floating lamp
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: lamp-screenshot, path: lamp.png, if-no-files-found: ignore }
 
   publish:
     needs: smoke

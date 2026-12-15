@@ -35,3 +35,5 @@ Designed by A.HAMROUNI
 Android: when no saved Wi-Fi has internet, Nova stays on mobile data (no flip back every 18 s) until Wi-Fi passes 3 checks in a row; an internet answer of 3 s or more counts as a failed check.
 
 Backup: Settings, 06 History and share. One password-locked .ncbackup file (settings, Wi-Fi names and typed passwords, history, reports), same format on Android and Windows. Lock: PBKDF2-HMAC-SHA256 (300000 rounds), AES-256-CBC, HMAC-SHA256.
+
+Android: the floating lamp has no background (outlined text) and shows live download and upload speed (Settings 5.5 switches the speed off).

@@ -4,22 +4,19 @@ import android.app.*;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.*;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.*;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 /** The permanent status lamp: the notification, and an optional small lamp on top of other apps. */
 @SuppressWarnings("deprecation")
 final class Lamp {
     static final int ID = 1;
-    private static LinearLayout bubble;
-    private static View dot;
-    private static TextView label;
+    private static Hud bubble;
+    private static long lastRx, lastTx, lastAt;
+    private static String speedDown = "", speedUp = "";
     private static final Handler main = new Handler(Looper.getMainLooper());
 
     static int color(int level) {
@@ -89,7 +86,87 @@ final class Lamp {
         main.post(() -> hide(app));
     }
 
+    /** The lamp on top of other apps: no background, outlined text, and the live speed of the whole device. */
+    private static final class Hud extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float d;
+        private int dotColor = 0xFF808285;
+        private String[] text = {"", "", "", ""};
+        private final int[] color = {0xFFFFFFFF, 0xFF78E696, 0xFFFFC86E, 0xFFFFFFFF};
+
+        Hud(Context c) {
+            super(c);
+            d = c.getResources().getDisplayMetrics().density;
+            float size = 11 * c.getResources().getDisplayMetrics().scaledDensity;
+            fill.setTextSize(size);
+            fill.setTypeface(Typeface.DEFAULT_BOLD);
+            line.setTextSize(size);
+            line.setTypeface(Typeface.DEFAULT_BOLD);
+            line.setStyle(Paint.Style.STROKE);
+            line.setStrokeWidth(3 * d);
+            line.setStrokeJoin(Paint.Join.ROUND);
+            line.setColor(0xFF000000);
+        }
+
+        void set(int dot, String[] t) { dotColor = dot; text = t; requestLayout(); invalidate(); }
+
+        @Override protected void onMeasure(int w, int h) {
+            float width = 10 * d + 12 * d + 6 * d;
+            for (String t : text) if (!t.isEmpty()) width += fill.measureText(t) + 8 * d;
+            Paint.FontMetrics m = fill.getFontMetrics();
+            setMeasuredDimension((int) width, (int) (Math.max(m.descent - m.ascent, 12 * d) + 8 * d));
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            Paint.FontMetrics m = fill.getFontMetrics();
+            float mid = getHeight() / 2f;
+            float x = 5 * d;
+            dotPaint.setColor(0xFFFFFFFF);
+            c.drawCircle(x + 6 * d, mid, 7 * d, dotPaint);
+            dotPaint.setColor(dotColor);
+            c.drawCircle(x + 6 * d, mid, 5 * d, dotPaint);
+            x += 12 * d + 6 * d;
+            float base = mid - (m.ascent + m.descent) / 2f;
+            for (int i = 0; i < text.length; i++) {
+                if (text[i].isEmpty()) continue;
+                c.drawText(text[i], x, base, line);
+                fill.setColor(color[i]);
+                c.drawText(text[i], x, base, fill);
+                x += fill.measureText(text[i]) + 8 * d;
+            }
+        }
+    }
+
+    /** Once a second: the speed of the whole device, from the byte counters of Android. */
+    private static final Runnable tick = new Runnable() {
+        @Override public void run() {
+            Hud b = bubble;
+            if (b == null) return;
+            Context c = b.getContext();
+            long rx = android.net.TrafficStats.getTotalRxBytes(), tx = android.net.TrafficStats.getTotalTxBytes(), now = System.currentTimeMillis();
+            if (lastAt > 0 && now > lastAt && rx >= 0 && tx >= 0 && lastRx >= 0) {
+                double secs = (now - lastAt) / 1000.0;
+                speedDown = Units.value(c, Math.max(0, rx - lastRx) / secs * 8 / 1_000_000.0);
+                speedUp = Units.value(c, Math.max(0, tx - lastTx) / secs * 8 / 1_000_000.0);
+            } else { speedDown = ""; speedUp = ""; }
+            lastRx = rx; lastTx = tx; lastAt = now;
+            show(c);
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    private static void show(Context c) {
+        if (bubble == null) return;
+        String name = MonitorService.S.onData ? "Mobile data" : MonitorService.S.network;
+        String state = MonitorService.S.level == MonitorService.OK
+            ? (MonitorService.S.net >= 0 ? MonitorService.S.net + " ms" : "OK") : MonitorService.S.title;
+        String main1 = name.isEmpty() || name.equals(state) ? state : name + " \u00B7 " + state;
+        boolean speed = P.on(c, "floatSpeed", true) && !speedDown.isEmpty();
+        bubble.set(color(MonitorService.S.level), new String[]{main1, speed ? "\u2193 " + speedDown : "", speed ? "\u2191 " + speedUp : "", speed ? Units.name(c) : ""});
+    }
+
     private static void hide(Context c) {
+        main.removeCallbacks(tick);
         if (bubble == null) return;
         try { ((WindowManager) c.getSystemService(Context.WINDOW_SERVICE)).removeView(bubble); } catch (Exception ignored) { }
         bubble = null;
@@ -101,17 +178,7 @@ final class Lamp {
         float d = c.getResources().getDisplayMetrics().density;
         if (bubble == null) {
             WindowManager wm = (WindowManager) c.getSystemService(Context.WINDOW_SERVICE);
-            bubble = new LinearLayout(c);
-            bubble.setGravity(Gravity.CENTER_VERTICAL);
-            bubble.setPadding((int) (8 * d), (int) (4 * d), (int) (8 * d), (int) (4 * d));
-            bubble.setBackgroundColor(0xE6FFFFFF);
-            dot = new View(c);
-            bubble.addView(dot, new LinearLayout.LayoutParams((int) (12 * d), (int) (12 * d)));
-            label = new TextView(c);
-            label.setTextSize(11);
-            label.setTextColor(0xFF58595B);
-            label.setPadding((int) (6 * d), 0, 0, 0);
-            bubble.addView(label);
+            bubble = new Hud(c);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
                 Build.VERSION.SDK_INT >= 26 ? 2038 /* TYPE_APPLICATION_OVERLAY */ : WindowManager.LayoutParams.TYPE_PHONE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
@@ -135,14 +202,10 @@ final class Lamp {
                 }
             });
             try { wm.addView(bubble, lp); } catch (Exception e) { bubble = null; return; }
+            lastAt = 0;
+            main.removeCallbacks(tick);
+            main.post(tick);
         }
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL);
-        g.setColor(color(MonitorService.S.level));
-        dot.setBackground(g);
-        String name = MonitorService.S.onData ? "Mobile data" : MonitorService.S.network;
-        String state = MonitorService.S.level == MonitorService.OK
-            ? (MonitorService.S.net >= 0 ? MonitorService.S.net + " ms" : "OK") : MonitorService.S.title;
-        label.setText(name.isEmpty() || name.equals(state) ? state : name + " · " + state);
+        show(c);
     }
 }
